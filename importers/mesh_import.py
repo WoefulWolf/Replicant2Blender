@@ -1,6 +1,5 @@
 import os
 from bmesh.types import BMesh
-from bpy.types import VertexGroup
 
 from ..classes.mesh_asset import tpGxMeshAssetV2
 from ..classes.asset_package import tpXonAssetHeader
@@ -10,11 +9,33 @@ from ..classes.mesh_data import BonesBuffer, NormalsBuffer, PositionsBuffer, UVs
 from ..classes.mesh_head import tpGxMeshHead
 from ..classes.pack import Pack, PackFile
 from ..util import log
+from .skeleton_import import armature_covers, build_armature, build_node_empties, read_cjf_from_file
 
-from mathutils import Vector, Matrix
+from mathutils import Vector
 import bpy, bmesh, math
 
-def construct_meshes(pack_path: str, pack: Pack):
+def build_pack_armatures(pack: Pack, pack_name: str, collection, heads: list[tpGxMeshHead], skeleton_path: str | None) -> list:
+    skinned = [h for h in heads if h.bones]
+    if not skinned:
+        return []
+    cjf_files = sorted((f for f in pack.files if f.cjf), key=lambda f: not f.name.endswith(".cjf"))
+    if cjf_files:
+        armatures = []
+        for f in cjf_files:
+            cjf_collection = bpy.data.collections.new(f.name)
+            collection.children.link(cjf_collection)
+            cjf_collection.replicant_export = True
+            armatures.append(build_armature(f.cjf.name, cjf_collection, skinned, f.cjf))
+        return armatures
+    if skeleton_path:
+        try:
+            cjf = read_cjf_from_file(skeleton_path)
+            return [build_armature(f"{os.path.basename(skeleton_path)}.{cjf.name}", collection, skinned, cjf)]
+        except Exception as e:
+            log.e(f"Could not read a skeleton from {skeleton_path}, building it from the mesh instead: {e}")
+    return [build_armature(f"{pack_name}.mesh", collection, skinned, None)]
+
+def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = None):
     log.i("Generating Blender Objects...")
 
     pack_filename = os.path.basename(pack_path)
@@ -23,6 +44,10 @@ def construct_meshes(pack_path: str, pack: Pack):
     pack_collection.replicant_export = True
     
     bpy.context.scene.collection.children.link(pack_collection)
+
+    heads = [f.content.asset_data for f in pack.files if f.content and f.content.asset_type == "tpGxMeshHead"]
+    armatures = build_pack_armatures(pack, pack_filename, pack_collection, heads, skeleton_path)
+    build_node_empties(pack_collection, heads, armatures[0] if armatures else None)
 
     for i, file in enumerate(pack.files):
         if file.content is None or file.content.asset_type != "tpGxMeshHead":
@@ -44,53 +69,11 @@ def construct_meshes(pack_path: str, pack: Pack):
         mesh_bxon = mesh_file.content
         mesh_head: tpGxMeshHead = mesh_bxon.asset_data
 
-        # Create Armature + Bones
-        if len(mesh_head.bones) > 0:
-            amt_name = f"{mesh_file.name}_armature"
-            amt = bpy.data.armatures.new(amt_name)
-            amt_obj = bpy.data.objects.new(amt_name, amt)
-            mesh_collection.objects.link(amt_obj)
-            bpy.context.view_layer.objects.active = amt_obj
-            bpy.ops.object.mode_set(mode="EDIT")
-
-            safe_bones: list[str] = []
-            for k, bone in enumerate(mesh_head.bones):
-                transform = Matrix(bone.unknown_matrix_0)
-
-                if (bone.node_index == -1):
-                    head = transform @ Vector((0, 0, 0, 1))
-                    tail = transform @ Vector((bone.length, 0, 0, 1))
-                else:
-                    head = Vector((0, 0, 0))
-                    tail = Vector((0, 0.05, 0))
-                newBone = amt.edit_bones.new(bone.name)
-                newBone.head = [head.x, head.y, head.z]
-                newBone.tail = [tail.x, tail.y, tail.z]
-                #newBone.roll = 90
-                #newBone.parent = amt.edit_bones[meshHead.bones[bone.parentBoneIndex].name] if bone.parentBoneIndex != -1 else None
-                safe_bones.append(bone.name)
-            
-            for k, edit_bone in enumerate(amt.edit_bones):
-                for node in mesh_head.nodes:
-                    if node.name == edit_bone.name and node.parent_index != -1:
-                        parent_name = mesh_head.nodes[node.parent_index].name
-                        if parent_name in safe_bones:
-                            edit_bone.parent = amt.edit_bones[parent_name]
-                        break
-
-            bpy.ops.object.mode_set(mode='POSE')
-            for pose_bone in amt_obj.pose.bones:
-                for bone in mesh_head.bones:
-                    if bone.name == pose_bone.name:
-                        if bone.node_index != -1:
-                            transformMat = Matrix(bone.unknown_matrix_0)
-                            pose_bone.matrix_basis = transformMat @ pose_bone.matrix_basis
-                        break
-            bpy.context.view_layer.update()
-            bpy.ops.pose.armature_apply()
-
-            bpy.ops.object.mode_set(mode='OBJECT')
-            amt_obj.rotation_euler = (math.radians(90),0,0)
+        amt_obj = None
+        if mesh_head.bones:
+            amt_obj = next((a for a in armatures if armature_covers(a, mesh_head)), armatures[0])
+            if not armature_covers(amt_obj, mesh_head):
+                log.w(f"{mesh_file.name} uses bones missing from {amt_obj.name}; those parts will not deform.")
 
         # Get mesh data for this file
         mesh_data: tpGxMeshData | None = None
@@ -120,7 +103,10 @@ def construct_meshes(pack_path: str, pack: Pack):
             normals_buffer: NormalsBuffer = vertex_buffers.get_buffers_of_type(VertexBufferType.NORMAL)[0]
 
             mesh_collection.objects.link(b_obj)
-            b_mesh.from_pydata(positions_buffer.positions, [], index_buffer.indices)
+            # Triangles with a repeated vertex draw nothing, but hang Blender's edit mode.
+            kept_faces = [n for n, tri in enumerate(index_buffer.indices) if len(set(tri)) == 3]
+            face_remap = {old: new for new, old in enumerate(kept_faces)}
+            b_mesh.from_pydata(positions_buffer.positions, [], [index_buffer.indices[n] for n in kept_faces])
             b_mesh.normals_split_custom_set_from_vertices(normals_buffer.normals)
             b_mesh.update(calc_edges=True)
 
@@ -161,19 +147,11 @@ def construct_meshes(pack_path: str, pack: Pack):
                             weight[n] = 0
                     weight = [float(n)/sum(weight) for n in weight]
 
-                    vertex_groups: list[VertexGroup] = []
                     bone_indices: list[int] = bones_buffer.bones[m]
-                    vertex_weights: list[float] = []
-                    if (len(weight) == 4):
-                        vertex_weights = [weight[0], weight[1], weight[2], weight[3]]
-                        vertex_groups = [b_obj.vertex_groups[bone_indices[0]], b_obj.vertex_groups[bone_indices[1]], b_obj.vertex_groups[bone_indices[2]], b_obj.vertex_groups[bone_indices[3]]]
-                    elif (len(weight) == 3):
-                        vertex_weights = [weight[0], weight[1], weight[2]]
-                        vertex_groups = [b_obj.vertex_groups[bone_indices[0]], b_obj.vertex_groups[bone_indices[1]], b_obj.vertex_groups[bone_indices[2]]]
-
-                    for n, group in enumerate(vertex_groups):
-                        if vertex_weights[n] > 0:
-                            group.add([m], vertex_weights[n], "REPLACE")
+                    for bone_index, vertex_weight in zip(bone_indices, weight):
+                        if vertex_weight > 0:
+                            group = b_obj.vertex_groups[bone_index]
+                            group.add([m], vertex_weight, "REPLACE")
                             used_vertex_groups.add(group)
             elif len(bones_buffers) > 0:
                 bones_buffer = bones_buffers[0]
@@ -237,18 +215,15 @@ def construct_meshes(pack_path: str, pack: Pack):
                 face_start = material_group.index_start // 3
                 face_end = (material_group.index_start + material_group.index_count) // 3
                 for face_idx in range(face_start, face_end):
-                    b_mesh.faces[face_idx].material_index = material_index
+                    if face_idx in face_remap:
+                        b_mesh.faces[face_remap[face_idx]].material_index = material_index
 
             b_mesh.to_mesh(b_obj.data)
             b_mesh.free()
-            b_obj.rotation_euler = (math.radians(90),0,0)
 
-            # Parent object to armature
-            if len(mesh_head.bones) > 0:
-                bpy.context.view_layer.objects.active = amt_obj
-                b_obj.select_set(True)
-                amt_obj.select_set(True)
-                bpy.ops.object.parent_set(type="ARMATURE")
-                b_obj.select_set(False)
-                amt_obj.select_set(False)
+            if amt_obj:
+                b_obj.parent = amt_obj
+                b_obj.modifiers.new("Armature", 'ARMATURE').object = amt_obj
+            else:
+                b_obj.rotation_euler = (math.radians(90),0,0)
     log.i("Blender object generation complete.")

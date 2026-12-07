@@ -1,9 +1,12 @@
 #encoding = utf-8
 from nt import replace
+import math
 import os
+import re
 import struct
 from typing import Tuple
 import bpy
+from mathutils import Matrix
 from bpy.types import Collection, Context, Material, Object, UILayout
 import numpy as np
 from datetime import datetime
@@ -191,3 +194,24 @@ def get_export_collections() -> dict[Collection, list[Collection]]:
 		if collections_to_export:
 			out[root_col] = collections_to_export
 	return out
+
+# Blender bones point along +Y; game bones along +X.
+BONE_AXES = Matrix.Rotation(-math.pi / 2, 4, 'Z')
+Y_UP_TO_Z_UP = Matrix.Rotation(math.pi / 2, 4, 'X')
+
+def joint_world(bone) -> Matrix:
+    return bone.matrix_local @ BONE_AXES.inverted()
+
+# CJF matrices keep the translation in elements 12..14.
+def matrix_from_cjf(flat) -> Matrix:
+    return Matrix([flat[0:4], flat[4:8], flat[8:12], flat[12:16]]).transposed()
+
+def matrix_to_cjf(m: Matrix) -> list[float]:
+    return [m[r][c] for c in range(4) for r in range(4)]
+
+# A CJF is a collection named after its file (e.g. "nier010.cjfs") holding one armature named after the CJF (e.g. "tribe").
+CJF_COLLECTION_NAME = re.compile(r"^(?P<file>.+\.cjfs?)(?:\.\d{3})?$")
+
+def cjf_file_name(collection: Collection) -> str | None:
+    match = CJF_COLLECTION_NAME.match(collection.name)
+    return match["file"] if match else None

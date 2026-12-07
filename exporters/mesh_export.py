@@ -10,7 +10,7 @@ from ..classes.mesh_asset import ImportedMaterial, tpGxMeshAssetV2
 from ..classes.mesh_asset import MeshMaterial as MeshAssetMaterial
 from ..classes.mesh_asset import Mesh as MeshAssetMesh
 from ..classes.mesh_data import BonesBuffer, ColorsBuffer, NormalsBuffer, PositionsBuffer, UVsBuffer, WeightsBuffer
-from ..classes.common import Import, VertexBufferType
+from ..classes.common import DataOffset, Import, VertexBufferType
 from ..classes.mesh_head import MaterialGroup, tpGxMeshHead
 from ..classes.mesh_head import Material as MeshHeadMaterial
 from ..classes.pack import Pack, PackFile
@@ -21,6 +21,7 @@ from ..operators.rip_mesh_uv_islands import rip_mesh_uv_islands
 from ..operators.apply_modifiers import apply_modifiers
 from ..operators.limit_bones import limit_bones
 from ..operators.normalize_weights import normalize_weights
+from .skeleton_export import build_cjf, build_mesh_head_skeleton, cjf_target
 
 def get_all_layer_collections_recursive(layer_collection):
     """Recursively get all layer collections including nested ones."""
@@ -330,6 +331,9 @@ def export(operator):
             mesh_asset.meshes.clear()
             mesh_asset.imported_materials.clear()
 
+            armatures = [o for o in root.all_objects if o.type == 'ARMATURE']
+            empties = [o for o in root.all_objects if o.type == 'EMPTY']
+
             dropped_file_indices: set[int] = set()
             for file_data in pack.files_data:
                 file: PackFile = pack.files[file_data.file_index]
@@ -350,6 +354,13 @@ def export(operator):
 
                 # Map to duplicates
                 b_objs = [duplicates_map[obj] for obj in b_objs_original if obj in duplicates_map]
+
+                # Bones and nodes come from the armature and empties; a pack with neither keeps its own.
+                bone_indices = None
+                armature = next((m.object for o in b_objs_original for m in o.modifiers if m.type == 'ARMATURE' and m.object), None)
+                if armature is not None or empties:
+                    used_bone_names = {o.vertex_groups[g.group].name for o in b_objs for v in o.data.vertices for g in v.groups if g.weight > 0}
+                    bone_indices = build_mesh_head_skeleton(mesh_head, armature, used_bone_names, empties)
 
                 # Update mesh asset using original objects (for material references)
                 update_mesh_asset(mesh_asset, file.name, b_objs_original, collections)
@@ -386,8 +397,7 @@ def export(operator):
                         materials.append(material.name)
                         mesh_head.materials.append(MeshHeadMaterial(
                             name=material.name,
-                            unknown_uint32=material_max_weights[material.name], # Max bone-weights across vertices using this material
-                            unknown_byte=0
+                            max_bone_count=material_max_weights[material.name],
                         ))
                 log.d(f"Found {len(materials)} materials used.")
 
@@ -400,7 +410,7 @@ def export(operator):
                     update_imports(pack, b_obj_original)
 
                     # Generate vertex data from preprocessed duplicate
-                    vertex_data = VertexData(b_obj)
+                    vertex_data = VertexData(b_obj, bone_indices)
                     index_data, material_group = get_loops_and_material_groups(b_obj, i, materials)
                     if index_data is None or material_group is None:
                         log.e(f"Failed to get index/material group data for {b_obj.name}")
@@ -476,6 +486,29 @@ def export(operator):
                     mesh_head.bounding_box_coord1 = bbox_min
                     mesh_head.bounding_box_coord2 = bbox_max
 
+            for armature in armatures:
+                target = cjf_target(armature)
+                if target is None:
+                    log.i(f"{armature.name} is not in a <file>.cjf(s) collection, so no CJF is written for it; its bones only go into the mesh bone lists.")
+                    continue
+                cjf_collection, cjf_file, cjf_name = target
+                if not cjf_collection.replicant_export:
+                    log.d(f"{cjf_collection.name} is not enabled, keeping the original {cjf_file}")
+                    continue
+                if sum(o.type == 'ARMATURE' for o in cjf_collection.objects) != 1:
+                    log.w(f"{cjf_collection.name} must hold exactly one armature, so its CJF is not written.")
+                    continue
+                log.d(f"Generating CJF {cjf_file} from {armature.name}...")
+                cjf = build_cjf(armature, cjf_name)
+                log.d(f"  {cjf_name}: {len(cjf.joint_names)} joints, flag {cjf.flag}")
+                pack_file = next((f for f in pack.files if f.name == cjf_file), None)
+                if pack_file is not None:
+                    pack_file.cjf = cjf
+                else:
+                    log.d(f"  {cjf_file} is new, adding it to the PACK")
+                    pack.files.append(PackFile(name_hash=fnv1(cjf_file), name=cjf_file, content=None,
+                                               data_offset=DataOffset(0, False), raw_content_bytes=b"", cjf=cjf))
+
             # Remove dropped slots from pack.files and renumber remaining file_data.file_index
             if dropped_file_indices:
                 pack.files_data = [fd for fd in pack.files_data if fd.file_index not in dropped_file_indices]
@@ -516,7 +549,7 @@ class VertexData:
     bones: list[list[int]] = field(default_factory=list)
     weights: list[list[float]] = field(default_factory=list)
 
-    def __init__(self, obj):
+    def __init__(self, obj, bone_indices: dict[str, int] | None = None):
         if obj.type != 'MESH':
             log.e("Object is not a mesh")
             return
@@ -538,8 +571,8 @@ class VertexData:
 
         # Build vertex group name to bone index mapping
         vg_to_bone_idx = {}
-        if armature:
-            bone_names = {bone.name: i for i, bone in enumerate(armature.data.bones)}
+        if bone_indices is not None or armature:
+            bone_names = bone_indices if bone_indices is not None else {bone.name: i for i, bone in enumerate(armature.data.bones)}
             for vg in obj.vertex_groups:
                 if vg.name in bone_names:
                     vg_to_bone_idx[vg.index] = bone_names[vg.name]

@@ -15,14 +15,16 @@ def clear_import_lists():
     imported_material_packs.clear()
     imported_texture_packs.clear()
 
-def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool, addon_name: str):
+def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool, addon_name: str,
+         pack: Pack | None = None, skeleton_path: str | None = None):
     pack_directory = os.path.dirname(os.path.abspath(pack_path))
 
     # Import meshes
-    log.i(f"Parsing Mesh PACK file... {pack_path}")
-    pack = Pack.from_file(pack_path)
+    if pack is None:
+        log.i(f"Parsing Mesh PACK file... {pack_path}")
+        pack = Pack.from_file(pack_path)
 
-    construct_meshes(pack_path, pack)
+    construct_meshes(pack_path, pack, skeleton_path)
     # importLevelData(pack.levelData, addon_name)
 
     # Import materials + textures

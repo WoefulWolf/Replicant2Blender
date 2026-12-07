@@ -208,6 +208,10 @@ class WeightsBuffer(VertexDataBuffer):
                 weight1, weight2 = struct.unpack('<ff', stream.read(8))
                 weight3 = 1 - (weight1 + weight2)
                 weights.append([weight1, weight2, weight3])
+        elif vertex_buffer_size == 4:
+            for _ in range(vertex_count):
+                weight1, = struct.unpack('<f', stream.read(4))
+                weights.append([weight1, 1 - weight1])
         return cls(weights=weights)
 
     def write_to(self, writer, vertex_buffer_head: VertexBuffer) -> None:
@@ -221,13 +225,17 @@ class WeightsBuffer(VertexDataBuffer):
                 # Ensure we have at least 3 weights (pad with 0 if needed)
                 w = weight_list + [0.0] * (4 - len(weight_list))
                 writer.write_struct('<fff', w[0], w[1], w[2])
-        else:
+        elif max_weights == 3:
             vertex_buffer_head.vertex_buffer_size = 8
             # Use 8-byte format (2 floats) for all vertices
             for weight_list in self.weights:
                 # Ensure we have at least 2 weights (pad with 0 if needed)
                 w = weight_list + [0.0] * (3 - len(weight_list))
                 writer.write_struct('<ff', w[0], w[1])
+        else:
+            vertex_buffer_head.vertex_buffer_size = 4
+            for weight_list in self.weights:
+                writer.write_struct('<f', weight_list[0] if weight_list else 1.0)
 
 @dataclass
 class ObjectVertexBuffers:
@@ -260,6 +268,15 @@ class ObjectVertexBuffers:
             vb.write_to(writer, vertex_buffer_head)
             # Align after EACH vertex buffer (relative to base_offset)
             writer.align_relative_eager(base_offset, 4)
+
+        # Bone influences per vertex; a weights buffer stores all but the last one.
+        weight_sizes = [vb.vertex_buffer_size for vb in object.vertex_buffers if vb.vertex_buffer_type == VertexBufferType.WEIGHTS]
+        if weight_sizes:
+            object.max_bone_count = weight_sizes[0] // 4 + 1
+        elif any(vb.vertex_buffer_type == VertexBufferType.BONES for vb in object.vertex_buffers):
+            object.max_bone_count = 1
+        else:
+            object.max_bone_count = 0
 
 
 @dataclass

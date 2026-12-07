@@ -11,6 +11,7 @@ from .mesh_data import tpGxMeshData
 from .tex_data import tpGxTexData
 
 from .bxon import BXON
+from .cjf import CJF, MAGIC as CJF_MAGIC
 from .common import read_string, DataOffset, Import
 from .asset_package import AssetTypeHash
 
@@ -21,6 +22,8 @@ class PackAssetPackage:
     name: str
     content: BXON | None
     raw_content_bytes: bytes
+    # Excludes the alignment padding that raw_content_bytes ends with.
+    content_size: int | None = None
 
     @classmethod
     def from_stream(cls, stream: BinaryIO) -> 'PackAssetPackage':
@@ -52,7 +55,8 @@ class PackAssetPackage:
             name_hash=name_hash,
             name=name,
             content=content,
-            raw_content_bytes=raw_content_bytes
+            raw_content_bytes=raw_content_bytes,
+            content_size=content_size
         )
 
     def write_to(self, writer: BinaryWriter) -> None:
@@ -62,7 +66,8 @@ class PackAssetPackage:
 
         name_start_offset = writer.tell()
         name_placeholder = writer.write_placeholder('<I', name_start_offset)
-        writer.write_struct('<I', len(self.raw_content_bytes))
+        content_size_pos = writer.tell()
+        writer.write_struct('<I', 0)
 
         content_start_offset = writer.tell()
         content_start_placeholder = writer.write_placeholder('<I', content_start_offset)
@@ -80,14 +85,14 @@ class PackAssetPackage:
         content_pos = writer.tell()
         writer.patch_placeholder(content_start_placeholder, content_pos)
 
-        if self.content:
-            if self.content.asset_type == "tpXonAssetHeader" and all(AssetTypeHash.is_valid_type(a.asset_type_hash) for a in self.content.asset_data.assets):
-                self.content.write_to(writer)
-                writer.align_min_padding(8, 8)
-            else:
-                writer.write(self.raw_content_bytes)
+        if self.content and self.content.asset_type == "tpXonAssetHeader" and all(AssetTypeHash.is_valid_type(a.asset_type_hash) for a in self.content.asset_data.assets):
+            self.content.write_to(writer)
+            content_size = writer.tell() - content_pos
+            writer.align_min_padding(8, 8)
         else:
             writer.write(self.raw_content_bytes)
+            content_size = self.content_size if self.content_size is not None else len(self.raw_content_bytes)
+        writer.patch_placeholder_absolute(content_size_pos, content_size, '<I')
 
         content_end_pos = writer.tell()
         writer.patch_placeholder(content_end_placeholder, content_end_pos)
@@ -107,6 +112,7 @@ class PackFile:
     content: BXON | None
     data_offset: DataOffset
     raw_content_bytes: bytes
+    cjf: CJF | None = None
 
     @classmethod
     def from_stream(cls, stream: BinaryIO) -> 'PackFile':
@@ -134,6 +140,7 @@ class PackFile:
 
         # Parse BXON from raw bytes
         content = BXON.from_bytes(raw_content_bytes)
+        cjf = CJF.from_bytes(raw_content_bytes) if raw_content_bytes[:4] == CJF_MAGIC else None
 
         stream.seek(return_pos)
 
@@ -142,7 +149,8 @@ class PackFile:
             name=name,
             content=content,
             data_offset=data_offset,
-            raw_content_bytes=raw_content_bytes
+            raw_content_bytes=raw_content_bytes,
+            cjf=cjf
         )
 
     @staticmethod
@@ -185,6 +193,8 @@ class PackFile:
             if content is not None:
                 # BXON was successfully parsed, serialize it
                 content.write_to(writer)
+            elif pack_file.cjf is not None:
+                pack_file.cjf.write_to(writer)
             elif pack_file.raw_content_bytes:
                 # BXON failed to parse, write raw bytes
                 writer.write(pack_file.raw_content_bytes)
@@ -390,7 +400,8 @@ class Pack:
             PackFile.write_list(writer, self.files)
 
         # Calculate pack_serialized_size (end of serialized data, before files_data)
-        writer.align_min_padding(4, 0)
+        if self.files:
+            writer.align_min_padding(4, 0)
         pack_serialized_size = writer.tell()
         writer.patch_placeholder_absolute(pack_serialized_size_pos, pack_serialized_size, '<I')
 
@@ -410,7 +421,8 @@ class Pack:
                 file.data_offset.offset = writer.tell() - files_data_start
                 tex_head: tpGxTexHead = file.content.asset_data
                 file_data.tex_data.write_to(writer, tex_head)
-            writer.align_relative_proper(files_data_start, 32, padding_byte=b'\x40')
+            if i < len(self.files_data) - 1:
+                writer.align_relative_proper(files_data_start, 32, padding_byte=b'\x40')
 
         # Calculate pack_files_data_size
         pack_files_data_size = writer.tell() - files_data_start

@@ -59,7 +59,7 @@ class Constant:
             writer.write_struct('<ffffffB', constant.value0, constant.value1, constant.value2,
                                constant.value3, constant.value4, constant.value5, constant.byte0)
 
-            writer.align_relative_proper(0, 4)
+            writer.align_relative_proper(0, 4, b'\x40')
 
             placeholders.append((name_placeholder, name_start_offset, constant.name))
 
@@ -197,7 +197,7 @@ class TextureSampler:
             texture_name_placeholder = writer.write_placeholder('<I', texture_name_start_offset)
 
             writer.write_struct('<B', texture.unknown_byte)
-            writer.align_relative_proper(0, 4)
+            writer.align_relative_proper(0, 4, b'\x40')
 
             placeholders.append((sampler_name_placeholder, sampler_name_start_offset,
                                texture_name_placeholder, texture_name_start_offset, texture))
@@ -269,7 +269,8 @@ class tpGxMaterialInstanceV2:
     texture_samplers: list[TextureSampler] = field(default_factory=list)
     texture_parameters: list[TextureParameter] = field(default_factory=list)
     # disableShadowCasting, forceShadowCasting, unknown, unknown, drawBackfaces0, drawBackfaces1, unknown, unknown, enableAlpha0, enableAlpha1
-    flags: tuple[bool, bool, bool, bool, bool, bool, bool, bool, bool, bool] = field(default=(False, True, False, False, False, False, False, False, False, False))
+    # Raw bytes: some files store values other than 0 and 1.
+    flags: tuple[int, int, int, int, int, int, int, int, int, int] = field(default=(0, 1, 0, 0, 0, 0, 0, 0, 0, 0))
 
     def __post_init__(self) -> None:
         self.parent_asset_path_hash = fnv1(self.parent_asset_path)
@@ -299,7 +300,7 @@ class tpGxMaterialInstanceV2:
         texture_parameters_start_offset = stream.tell()
         offset_to_texture_parameters = struct.unpack('<I', stream.read(4))[0]
 
-        flags = struct.unpack('<??????????', stream.read(10))
+        flags = struct.unpack('<10B', stream.read(10))
 
         # Parse constant buffers
         constant_buffers = []
@@ -351,7 +352,8 @@ class tpGxMaterialInstanceV2:
         texture_parameters_placeholder = writer.write_placeholder('<I', texture_parameters_start_offset)
 
         # Write unknown values
-        writer.write_struct('<??????????', *self.flags)
+        writer.write_struct('<10B', *self.flags)
+        writer.align_relative_proper(0, 4, b'\x40')
 
         # Write parent asset path string
         writer.align_min_padding(8, 8)

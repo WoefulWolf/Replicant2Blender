@@ -76,8 +76,8 @@ class Bone:
     name: str
     node_index: int
     length: float
-    unknown_matrix_0: list[list[float]]  # 16 floats
-    unknown_matrix_1: list[list[float]]  # 16 floats
+    bind_matrix: list[list[float]]  # 16 floats
+    inverse_bind_matrix: list[list[float]]  # 16 floats
 
     @classmethod
     def from_stream(cls, stream: BinaryIO) -> 'Bone':
@@ -86,9 +86,9 @@ class Bone:
 
         # Read matrices
         data = list(struct.unpack('<16f', stream.read(64)))
-        unknown_matrix_0 = [data[i:i+4] for i in range(0, 16, 4)]
+        bind_matrix = [data[i:i+4] for i in range(0, 16, 4)]
         data = list(struct.unpack('<16f', stream.read(64)))
-        unknown_matrix_1 = [data[i:i+4] for i in range(0, 16, 4)]
+        inverse_bind_matrix = [data[i:i+4] for i in range(0, 16, 4)]
 
         # Read name
         return_pos = stream.tell()
@@ -100,8 +100,8 @@ class Bone:
             name=name,
             node_index=node_index,
             length=length,
-            unknown_matrix_0=unknown_matrix_0,
-            unknown_matrix_1=unknown_matrix_1
+            bind_matrix=bind_matrix,
+            inverse_bind_matrix=inverse_bind_matrix
         )
 
     @staticmethod
@@ -116,11 +116,11 @@ class Bone:
             writer.write_struct('<if', bone.node_index, bone.length)
 
             # Write matrices (flatten 4x4 matrices)
-            matrix_0_flat = [val for row in bone.unknown_matrix_0 for val in row]
-            writer.write_struct('<16f', *matrix_0_flat)
+            bind_flat = [val for row in bone.bind_matrix for val in row]
+            writer.write_struct('<16f', *bind_flat)
 
-            matrix_1_flat = [val for row in bone.unknown_matrix_1 for val in row]
-            writer.write_struct('<16f', *matrix_1_flat)
+            inverse_bind_flat = [val for row in bone.inverse_bind_matrix for val in row]
+            writer.write_struct('<16f', *inverse_bind_flat)
 
             placeholders.append((name_placeholder, bone.name))
 
@@ -172,7 +172,7 @@ class Object:
     vertex_count: int
     index_count: int
     index_buffer_size: int
-    unknown_uint32_6: int
+    max_bone_count: int
     vertex_buffers: list[VertexBuffer]
 
     @classmethod
@@ -201,7 +201,7 @@ class Object:
             vertex_count=values[3],
             index_count=values[4],
             index_buffer_size=values[5],
-            unknown_uint32_6=values[6],
+            max_bone_count=values[6],
             vertex_buffers=vertexBuffers
         )
 
@@ -219,7 +219,7 @@ class Object:
                 obj.vertex_count,
                 obj.index_count,
                 obj.index_buffer_size,
-                obj.unknown_uint32_6
+                obj.max_bone_count
             )
 
             writer.write_struct('<I', len(obj.vertex_buffers))
@@ -243,32 +243,31 @@ class Object:
 @dataclass
 class Material:
     name: str
-    unknown_uint32: int
-    unknown_byte: int
+    max_bone_count: int
+    unknown_string: str = ""
 
     @classmethod
     def from_stream(cls, stream: BinaryIO) -> 'Material':
         name_start_offset = stream.tell()
         offset_to_name = struct.unpack('<I', stream.read(4))[0]
 
-        unknown_byte_start_offset = stream.tell()
-        offset_to_byte, unknown_uint32 = struct.unpack('<II', stream.read(8))
+        unknown_string_start_offset = stream.tell()
+        offset_to_unknown_string, max_bone_count = struct.unpack('<II', stream.read(8))
 
         # Read name
         return_pos = stream.tell()
         stream.seek(name_start_offset + offset_to_name)
         name = read_string(stream)
 
-        # Read unknown byte
-        stream.seek(unknown_byte_start_offset + offset_to_byte)
-        unknown_byte = struct.unpack('<B', stream.read(1))[0]
+        stream.seek(unknown_string_start_offset + offset_to_unknown_string)
+        unknown_string = read_string(stream)
 
         stream.seek(return_pos)
 
         return cls(
             name=name,
-            unknown_uint32=unknown_uint32,
-            unknown_byte=unknown_byte
+            max_bone_count=max_bone_count,
+            unknown_string=unknown_string
         )
 
     @staticmethod
@@ -281,24 +280,23 @@ class Material:
             name_start_offset = writer.tell()
             name_placeholder = writer.write_placeholder('<I', name_start_offset)
 
-            byte_start_offset = writer.tell()
-            byte_placeholder = writer.write_placeholder('<I', byte_start_offset)
-            writer.write_struct('<I', material.unknown_uint32)
+            string_start_offset = writer.tell()
+            string_placeholder = writer.write_placeholder('<I', string_start_offset)
+            writer.write_struct('<I', material.max_bone_count)
 
-            placeholders.append((name_placeholder, byte_placeholder, material.name, material.unknown_byte))
+            placeholders.append((name_placeholder, string_placeholder, material.name, material.unknown_string))
 
-        for name_placeholder, byte_placeholder, name, byte_val in placeholders:
+        for name_placeholder, string_placeholder, name, unknown_string in placeholders:
             # Write name (aligned)
             writer.align_min_padding(8, 8)
             name_pos = writer.tell()
             writer.patch_placeholder(name_placeholder, name_pos)
             writer.write_string(name)
 
-            # Write byte (aligned)
             writer.align_min_padding(8, 8)
-            byte_pos = writer.tell()
-            writer.patch_placeholder(byte_placeholder, byte_pos)
-            writer.write_struct('<B', byte_val)
+            string_pos = writer.tell()
+            writer.patch_placeholder(string_placeholder, string_pos)
+            writer.write_string(unknown_string)
 
 
 @dataclass
@@ -484,10 +482,12 @@ class tpGxMeshHead:
         Node.write_list(writer, self.nodes)
 
         # Write bone poses
-        writer.align_min_padding(8, 8)
-        bones_pos = writer.tell()
-        writer.patch_placeholder(bones_placeholder, bones_pos)
-        Bone.write_list(writer, self.bones)
+        # An empty bone list keeps offset 0 and gets no padding.
+        if self.bones:
+            writer.align_min_padding(8, 8)
+            bones_pos = writer.tell()
+            writer.patch_placeholder(bones_placeholder, bones_pos)
+            Bone.write_list(writer, self.bones)
 
         # Write objects
         writer.align_min_padding(8, 8)

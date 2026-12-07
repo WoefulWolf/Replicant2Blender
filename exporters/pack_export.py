@@ -4,7 +4,7 @@ from bpy.types import Operator, UILayout
 from bpy.props import EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 
-from ..util import get_collection_objects, get_export_collections, get_export_collections_materials, label_multiline
+from ..util import cjf_file_name, get_collection_objects, get_export_collections, get_export_collections_materials, label_multiline
 from . import material_export
 from . import texture_export
 from . import mesh_export
@@ -102,9 +102,11 @@ class EXPORT_OT_replicant_pack(Operator, ExportHelper):
             for root, collections in export_collections.items():
                 root_box = layout.box()
                 root_box.label(text=root.name, icon='FILE_FOLDER')
-                for col in collections:
-                    box= root_box.box()
-                    box.label(text=col.name, icon='FILE')
+                for col in root.children:
+                    if col in collections:
+                        root_box.box().label(text=col.name, icon='FILE')
+                    elif cjf_file_name(col) and col.replicant_export:
+                        root_box.box().label(text=col.name, icon='ARMATURE_DATA')
 
             return
 

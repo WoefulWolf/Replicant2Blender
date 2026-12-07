@@ -4,7 +4,7 @@ import bpy
 from bpy.props import FloatProperty, StringProperty, BoolProperty, CollectionProperty, PointerProperty
 from bpy.types import Material, UILayout
 
-from ..util import get_export_collections, get_export_collections_materials, label_multiline
+from ..util import cjf_file_name, get_export_collections, get_export_collections_materials, label_multiline
 
 class PreprocessingSteps(bpy.types.PropertyGroup):
     apply_modifiers: bpy.props.BoolProperty(
@@ -198,6 +198,19 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
                     col1.label(text="Original Mesh PACK:", icon='FILE_ALIAS')
                     col2 = split.column()
                     col2.prop(root_collection, "replicant_original_mesh_pack", text="")
+                    for cjf_collection in [c for c in root_collection.children if cjf_file_name(c)]:
+                        split = sub_box.split(factor=0.35, align=True)
+                        split.label(text=cjf_collection.name, icon='ARMATURE_DATA')
+                        row = split.row()
+                        armatures = [o for o in cjf_collection.objects if o.type == 'ARMATURE']
+                        flag = row.row()
+                        flag.enabled = cjf_collection.replicant_export
+                        if len(armatures) == 1:
+                            flag.prop(armatures[0].data, "replicant_cjf_flag")
+                        else:
+                            flag.alert = True
+                            flag.label(text="Needs exactly one armature", icon='ERROR')
+                        row.prop(cjf_collection, "replicant_export", text="")
                     valid_collections = [col for col in root_collection.children if any(obj.type == 'MESH' for obj in col.objects)]
                     if not valid_collections:
                         sub_box.label(text="None found", icon='INFO')

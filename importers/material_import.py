@@ -94,9 +94,9 @@ def setup_texture_sampler_dxgi_data(texture_packs: list[Pack]):
 
 
 def setup_custom_ui_values(material: Material, material_instance: tpGxMaterialInstanceV2):
-    material.replicant_flags.cast_shadows = not material_instance.flags[0] and material_instance.flags[1]
-    material.replicant_flags.draw_backfaces = material_instance.flags[4] and material_instance.flags[5]
-    material.replicant_flags.enable_alpha = material_instance.flags[8] and material_instance.flags[9]
+    material.replicant_flags.cast_shadows = bool(not material_instance.flags[0] and material_instance.flags[1])
+    material.replicant_flags.draw_backfaces = bool(material_instance.flags[4] and material_instance.flags[5])
+    material.replicant_flags.enable_alpha = bool(material_instance.flags[8] and material_instance.flags[9])
 
     material.use_backface_culling = not material.replicant_flags.draw_backfaces
     material.use_backface_culling_lightprobe_volume = not material.replicant_flags.draw_backfaces
