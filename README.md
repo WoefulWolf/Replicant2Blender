@@ -9,6 +9,7 @@
 * Weapon meshes.
 * World/Map meshes.
 * Honestly, any mesh pack I could find. (Let me know if you find one that doesn't work!)
+* **Animations!** ***Yay!***
 * Automatic texture extraction, conversion & material node setup.
 * Multiple UV maps.
 * Vertex groups.

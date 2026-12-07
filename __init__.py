@@ -3,7 +3,7 @@ import os
 from bpy_extras.io_utils import ExportHelper,ImportHelper
 from bpy.types import Operator, OperatorFileListElement
 
-from .importers import pack_import, skeleton_import
+from .importers import motion_import, pack_import, skeleton_import
 from .classes.pack import Pack
 from .exporters import pack_export, archive_export
 from .ui import output, material, armature
@@ -88,6 +88,28 @@ class ImportReplicantSkeleton(bpy.types.Operator):
         else:
             pack_import.clear_import_lists()
 
+class ImportReplicantMotionPack(bpy.types.Operator, ImportHelper):
+    '''Import the motions in NieR Replicant Motion Pack File(s) as actions on the active armature'''
+    bl_idname = "import_scene.replicant_motion_pack"
+    bl_label = "Import Motion(s)"
+    bl_options = {'PRESET', "REGISTER", "UNDO"}
+    files : bpy.props.CollectionProperty(name="File Path", type=OperatorFileListElement)
+    directory: bpy.props.StringProperty(subtype='DIR_PATH')
+    name_filter: bpy.props.StringProperty(name="Name Filter", description="Only import motions whose name contains this text (a PACK can hold over a thousand motions)", default="")
+
+    @classmethod
+    def poll(cls, context):
+        return context.active_object is not None and context.active_object.type == 'ARMATURE'
+
+    def execute(self, context):
+        show_blender_system_console()
+        bpy.context.scene.render.fps = 60
+        for file_elem in self.files:
+            filepath = os.path.join(self.directory, file_elem.name)
+            if os.path.isfile(filepath):
+                motion_import.main(filepath, context.active_object, self.name_filter)
+        return {"FINISHED"}
+
 class Replicant2BlenderPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
     assets_path : bpy.props.StringProperty(options={'HIDDEN'})
@@ -103,11 +125,16 @@ class Replicant2BlenderPreferences(bpy.types.AddonPreferences):
 def replicant_import_mesh_pack(self, context):
     self.layout.operator(ImportReplicantMeshPack.bl_idname, text="NieR Replicant Mesh Pack(s)")
 
+def replicant_import_motion_pack(self, context):
+    self.layout.operator(ImportReplicantMotionPack.bl_idname, text="NieR Replicant Motion Pack(s)")
+
 def register():
     log.d("Registering...")
     bpy.utils.register_class(ImportReplicantMeshPack)
     bpy.utils.register_class(ImportReplicantSkeleton)
     bpy.types.TOPBAR_MT_file_import.append(replicant_import_mesh_pack)
+    bpy.utils.register_class(ImportReplicantMotionPack)
+    bpy.types.TOPBAR_MT_file_import.append(replicant_import_motion_pack)
     bpy.utils.register_class(Replicant2BlenderPreferences)
     pack_export.register()
     archive_export.register()
@@ -136,6 +163,8 @@ def unregister():
     archive_export.unregister()
     pack_export.unregister()
     bpy.utils.unregister_class(Replicant2BlenderPreferences)
+    bpy.types.TOPBAR_MT_file_import.remove(replicant_import_motion_pack)
+    bpy.utils.unregister_class(ImportReplicantMotionPack)
     bpy.types.TOPBAR_MT_file_import.remove(replicant_import_mesh_pack)
     bpy.utils.unregister_class(ImportReplicantSkeleton)
     bpy.utils.unregister_class(ImportReplicantMeshPack)
