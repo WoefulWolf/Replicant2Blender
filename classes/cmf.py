@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from typing import BinaryIO
 
+from .binary_writer import BinaryWriter
+
 MAGIC = b'CMF'
 
 
@@ -32,17 +34,38 @@ def read_tracks(stream: BinaryIO, start_offset: int, offset_to_tracks: int, join
         # Frames are padded to 4 bytes
         if key_count % 2 == 0:
             stream.read(2)
-        value_size = struct.calcsize(value_format)
-        values = [struct.unpack(value_format, stream.read(value_size)) for _ in range(key_count)]
+        values = list(struct.iter_unpack(value_format, stream.read(struct.calcsize(value_format) * key_count)))
         tracks.append(Track(frames=frames, values=values))
     return tracks
+
+
+def write_tracks(writer, tracks: list[Track | None], value_format: str) -> None:
+    start_offset = writer.tell()
+    placeholders = [writer.write_placeholder('<I', start_offset) for _ in tracks]
+    for placeholder, track in zip(placeholders, tracks):
+        if track is None:
+            continue
+        writer.patch_placeholder(placeholder, writer.tell())
+        writer.write_struct('<H', len(track.frames))
+        writer.write_struct(f'<{len(track.frames)}H', *track.frames)
+        if len(track.frames) % 2 == 0:
+            writer.write(b'\x00\x00')
+        for value in track.values:
+            writer.write_struct(value_format, *value)
+
+
+def write_name(writer, name: str, size: int) -> None:
+    data = name.encode('utf-8')
+    if len(data) >= size:
+        raise ValueError(f"Name too long (max {size - 1} bytes): {name}")
+    writer.write(data.ljust(size, b'\x00'))
 
 
 @dataclass
 class CMF:
     version: int
     frame_count: int
-    flags: int  # bit 1 is set in most looping motions, bit 0 in many additive ones
+    flags: int  # bit 1 is set in most looping motions; bit 0 marks additive ones
     name: str
     joint_mask: bytes
     rotation: tuple[float, float, float, float]  # quaternion xyzw
@@ -99,3 +122,40 @@ class CMF:
     @classmethod
     def from_bytes(cls, data: bytes) -> 'CMF':
         return cls.from_stream(BytesIO(data))
+
+    def write_to(self, writer) -> None:
+        start_offset = writer.tell()
+        joint_count = len(self.rotations)
+
+        # Write header
+        writer.write(MAGIC)
+        writer.write_struct('<BHHI', self.version, self.frame_count, joint_count, self.flags)
+        write_name(writer, self.name, 64)
+        writer.write(self.joint_mask)
+        writer.write_struct('<4f', *self.rotation)
+        writer.write_struct('<3f', *self.position)
+        writer.write_struct('<3f', *self.scale)
+        rotations_placeholder = writer.write_placeholder('<I', start_offset)
+        positions_placeholder = writer.write_placeholder('<I', start_offset)
+        scales_placeholder = writer.write_placeholder('<I', start_offset)
+        joint_names_placeholder = writer.write_placeholder('<I', start_offset) if self.version >= 3 else None
+
+        # Write tracks; the game leaves out the scale group when no joint has scale keys
+        writer.patch_placeholder(rotations_placeholder, writer.tell())
+        write_tracks(writer, self.rotations, '<4h')
+        writer.patch_placeholder(positions_placeholder, writer.tell())
+        write_tracks(writer, self.positions, '<3f')
+        if any(self.scales):
+            writer.patch_placeholder(scales_placeholder, writer.tell())
+            write_tracks(writer, self.scales, '<3f')
+
+        # Write joint names
+        if joint_names_placeholder is not None:
+            writer.patch_placeholder(joint_names_placeholder, writer.tell())
+            for name in self.joint_names:
+                write_name(writer, name, 32)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.write_to(writer)
+        return writer.get_bytes()

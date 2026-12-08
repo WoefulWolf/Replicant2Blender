@@ -6,11 +6,12 @@ from bpy.types import Operator, OperatorFileListElement
 from .importers import motion_import, pack_import, skeleton_import
 from .classes.pack import Pack
 from .exporters import pack_export, archive_export
-from .ui import output, material, armature
+from .ui import output, material, armature, action
 from .operators import rip_mesh_uv_islands, triangulate, apply_modifiers, limit_bones, normalize_weights, open_url
+from .ui.progress import ProgressOperator
 from .util import log, show_blender_system_console
 
-class ImportReplicantMeshPack(bpy.types.Operator, ImportHelper):
+class ImportReplicantMeshPack(ProgressOperator, bpy.types.Operator, ImportHelper):
     '''Import NieR Replicant Mesh Pack File(s)'''
     bl_idname = "import_scene.replicant_mesh_pack"
     bl_label = "Import File(s)"
@@ -20,31 +21,38 @@ class ImportReplicantMeshPack(bpy.types.Operator, ImportHelper):
     extract_textures: bpy.props.BoolProperty(name="Extract Textures", description="This automatically extracts and tries to convert textures to PNG/TIF", default=True)
     construct_materials: bpy.props.BoolProperty(name="Construct Materials", description="This automatically sets up materials with the appropriate textures (Requires the user to have extracted the textures at least once before)", default=True)
     only_extract_textures: bpy.props.BoolProperty(name="Only Extract Textures", description="This can be used to simply extract the textures from a PACK containing some, nothing else will be done", default=False)
+    skip_lods: bpy.props.BoolProperty(name="Skip LOD Meshes", description="Only import the full-detail mesh, not its lower-detail versions (e.g. nier013.lod1.rmesh). Exporting then leaves those versions out of the PACK", default=False)
 
     def execute(self, context):
         directory = self.directory
         show_blender_system_console()
         bpy.context.scene.render.fps = 60
         bpy.context.scene.frame_end = 600
-        options = (self.extract_textures, self.construct_materials)
-        for file_elem in self.files:
-            filepath = os.path.join(directory, file_elem.name)
-            if os.path.isfile(filepath):
-                if self.only_extract_textures:
-                    pack_import.only_extract_textures(filepath, __name__)
-                    continue
-                pack = Pack.from_file(filepath)
-                if skeleton_import.pack_needs_external_skeleton(pack):
-                    ImportReplicantSkeleton.pending.append((filepath, pack, options))
-                else:
-                    pack_import.main(filepath, *options, __name__, pack=pack)
+        options = dict(do_extract_textures=self.extract_textures, do_construct_materials=self.construct_materials, skip_lods=self.skip_lods)
+        paths = [p for p in (os.path.join(directory, f.name) for f in self.files) if os.path.isfile(p)]
+        return self.run_steps(context, self.import_steps(paths, options), self.open_skeleton_dialogs)
+
+    def import_steps(self, paths: list[str], options: dict):
+        for filepath in paths:
+            if self.only_extract_textures:
+                yield from pack_import.only_extract_textures(filepath, __name__)
+                continue
+            yield 0.0, f"{os.path.basename(filepath)}: reading"
+            pack = Pack.from_file(filepath)
+            if skeleton_import.pack_needs_external_skeleton(pack):
+                ImportReplicantSkeleton.pending.append((filepath, pack, options))
+            else:
+                yield from pack_import.main_steps(filepath, addon_name=__name__, pack=pack, **options)
+
+    def open_skeleton_dialogs(self, context):
+        if self.cancelled:
+            ImportReplicantSkeleton.pending.clear()
         if ImportReplicantSkeleton.pending:
             bpy.ops.import_scene.replicant_skeleton('INVOKE_DEFAULT')
         else:
             pack_import.clear_import_lists()
-        return {"FINISHED"}
 
-class ImportReplicantSkeleton(bpy.types.Operator):
+class ImportReplicantSkeleton(ProgressOperator, bpy.types.Operator):
     """Pick the file holding the skeleton of a mesh PACK that has no CJF of its own"""
     bl_idname = "import_scene.replicant_skeleton"
     bl_label = "Select Skeleton"
@@ -74,12 +82,16 @@ class ImportReplicantSkeleton(bpy.types.Operator):
 
     def execute(self, context):
         filepath, pack, options = self.pending.pop(0)
-        pack_import.main(filepath, *options, __name__, pack=pack, skeleton_path=bpy.path.abspath(self.skeleton_path) or None)
-        self._next()
-        return {"FINISHED"}
+        steps = pack_import.main_steps(filepath, addon_name=__name__, pack=pack, skeleton_path=bpy.path.abspath(self.skeleton_path) or None, **options)
+        return self.run_steps(context, steps, self._after_import)
 
     def cancel(self, context):
         self.pending.pop(0)
+        self._next()
+
+    def _after_import(self, context):
+        if self.cancelled:
+            self.pending.clear()
         self._next()
 
     def _next(self):
@@ -88,14 +100,15 @@ class ImportReplicantSkeleton(bpy.types.Operator):
         else:
             pack_import.clear_import_lists()
 
-class ImportReplicantMotionPack(bpy.types.Operator, ImportHelper):
-    '''Import the motions in NieR Replicant Motion Pack File(s) as actions on the active armature'''
+class ImportReplicantMotionPack(ProgressOperator, bpy.types.Operator, ImportHelper):
+    '''Import the motions in NieR Replicant Motion Pack File(s) as actions on the best-fitting selected armature'''
     bl_idname = "import_scene.replicant_motion_pack"
     bl_label = "Import Motion(s)"
     bl_options = {'PRESET', "REGISTER", "UNDO"}
     files : bpy.props.CollectionProperty(name="File Path", type=OperatorFileListElement)
     directory: bpy.props.StringProperty(subtype='DIR_PATH')
     name_filter: bpy.props.StringProperty(name="Name Filter", description="Only import motions whose name contains this text (a PACK can hold over a thousand motions)", default="")
+    drop_constant_locations: bpy.props.BoolProperty(name="Drop Constant Locations", description="Leave out location keys that never change in a motion. Most motions only repeat each bone's rest offset there; without them the bones follow the armature, so edited bone lengths show in Blender and in-game after export", default=False)
 
     @classmethod
     def poll(cls, context):
@@ -104,11 +117,13 @@ class ImportReplicantMotionPack(bpy.types.Operator, ImportHelper):
     def execute(self, context):
         show_blender_system_console()
         bpy.context.scene.render.fps = 60
-        for file_elem in self.files:
-            filepath = os.path.join(self.directory, file_elem.name)
-            if os.path.isfile(filepath):
-                motion_import.main(filepath, context.active_object, self.name_filter)
-        return {"FINISHED"}
+        armatures = [o for o in context.selected_objects if o.type == 'ARMATURE'] + [context.active_object]
+        paths = [p for p in (os.path.join(self.directory, f.name) for f in self.files) if os.path.isfile(p)]
+        return self.run_steps(context, self.import_steps(paths, armatures, context.active_object))
+
+    def import_steps(self, paths: list[str], armatures: list, active):
+        for path in paths:
+            yield from motion_import.main_steps(path, armatures, active, self.name_filter, self.drop_constant_locations)
 
 class Replicant2BlenderPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
@@ -147,10 +162,12 @@ def register():
     output.register()
     material.register()
     armature.register()
+    action.register()
     log.d("Registered")
 
 def unregister():
     log.d("Unregistering...")
+    action.unregister()
     armature.unregister()
     material.unregister()
     output.unregister()

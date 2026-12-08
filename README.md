@@ -27,9 +27,19 @@
 7. Check the tickbox next to `Import-Export: Replicant2Blender (NieR Replicant ver.1.2247... Mesh Pack Importer)`.
 
 ## Usage:
-* `File > Import > NieR Replicant Mesh Pack`
+### Meshes, Armatures, Materials and Textures
+* `File > Import > NieR Replicant Mesh Pack(s)`
 * Select a mesh PACK (usually prefixed with `msh_`) or PACK containing textures (if you wish to extract them).
 * Have fun!
+
+### Animations
+* Select the character's armature(s) and use `File > Import > NieR Replicant Motion Pack(s)`
+* Select a motion PACK (most are in `motion/`, prefixed with `mot_`). Use the name filter to import only a few motions.
+* Edited bone lengths? Tick `Drop Constant Locations` so the motions follow your armature instead of the original bone lengths.
+* Additive motions (`add` in the name) are shown on top of the rest pose. To see them as in-game, put them in an NLA strip set to `Combine` above the motion they belong to.
+
+### Exporting Stuff
+See the `NieR Replicant ver.1.2247... Export` panel in the `Output Properties` tab (the printer icon :P).
 
 ## How do I get extracted mesh packs?
 https://github.com/yretenai/kaine/releases

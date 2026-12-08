@@ -4,7 +4,9 @@ import bpy
 from bpy.props import FloatProperty, StringProperty, BoolProperty, CollectionProperty, PointerProperty
 from bpy.types import Material, UILayout
 
-from ..util import cjf_file_name, get_export_collections, get_export_collections_materials, label_multiline
+from ..exporters.motion_export import original_motion_names
+from ..exporters.skeleton_export import node_name
+from ..util import cjf_file_name, get_export_collections, get_export_collections_materials, get_motion_export_collections, is_motion_collection, label_multiline
 
 class PreprocessingSteps(bpy.types.PropertyGroup):
     apply_modifiers: bpy.props.BoolProperty(
@@ -36,6 +38,40 @@ class PreprocessingSteps(bpy.types.PropertyGroup):
         description="Enable automated ripping of meshes by UV islands",
         default=True,
     )
+
+class OUTPUT_OT_toggle_section(bpy.types.Operator):
+    """Show or hide this section"""
+    bl_idname = "output.toggle_section"
+    bl_label = "Toggle Section"
+    # No UNDO, for the same reason as the export source toggle below.
+    bl_options = {'INTERNAL'}
+
+    prop: StringProperty(name="Property")
+
+    def execute(self, context):
+        if self.prop.startswith("replicant_show_"):
+            setattr(context.scene, self.prop, not getattr(context.scene, self.prop))
+        return {'FINISHED'}
+
+def section_header(header: UILayout, scene, prop: str, text: str, icon: str) -> None:
+    shown = getattr(scene, prop)
+    header.operator("output.toggle_section", text="", icon='TRIA_DOWN' if shown else 'TRIA_RIGHT', emboss=False).prop = prop
+    header.operator("output.toggle_section", text=text, icon=icon, emboss=False).prop = prop
+
+class OUTPUT_OT_toggle_export_source_expand(bpy.types.Operator):
+    """Show or hide this export source's details"""
+    bl_idname = "output.toggle_export_source_expand"
+    bl_label = "Toggle Export Source"
+    # No UNDO: a property click on a collection would save the whole scene to undo memory, which stalls large scenes.
+    bl_options = {'INTERNAL'}
+
+    collection_name: StringProperty(name="Collection")
+
+    def execute(self, context):
+        collection = bpy.data.collections.get(self.collection_name)
+        if collection:
+            collection.replicant_expanded = not collection.replicant_expanded
+        return {'FINISHED'}
 
 class OUTPUT_OT_toggle_texture_pack_expand(bpy.types.Operator):
     """Toggle texture pack expand/collapse state"""
@@ -158,17 +194,10 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
 
         header = layout.row(align=True)
         header.alignment = 'LEFT'
-        header.prop(context.scene, "replicant_show_export_sources",
-                    text="",
-                    icon='TRIA_DOWN' if context.scene.replicant_show_export_sources else 'TRIA_RIGHT',
-                    icon_only=True, emboss=False)
-        header.prop(context.scene, "replicant_show_export_sources",
-                    text="Export Sources:",
-                    icon='EXPORT',
-                    emboss=False, toggle=True)
+        section_header(header, context.scene, "replicant_show_export_sources", "Export Sources:", 'EXPORT')
         if scene.replicant_show_export_sources:
             box = layout.box()
-            valid_root_collections = [col for col in scene.collection.children if any(obj.type == 'MESH' for obj in col.all_objects)]
+            valid_root_collections = [col for col in scene.collection.children if any(obj.type == 'MESH' for obj in col.all_objects) or is_motion_collection(col)]
             if not valid_root_collections:
                 box.label(text="None found", icon='INFO')
             else:
@@ -178,14 +207,11 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
                     split = row.split(factor=0.85)
                     left = split.row()
                     left.alignment = 'LEFT'
-                    left.prop(root_collection, "replicant_expanded",
-                            text="",
-                            icon='TRIA_DOWN' if root_collection.replicant_expanded else 'TRIA_RIGHT',
-                            icon_only=True, emboss=False)
-                    left.prop(root_collection, "replicant_expanded",
-                            text=root_collection.name,
-                            icon='FILE_FOLDER',
-                            emboss=False, toggle=True)
+                    left.operator("output.toggle_export_source_expand", text="",
+                                  icon='TRIA_DOWN' if root_collection.replicant_expanded else 'TRIA_RIGHT',
+                                  emboss=False).collection_name = root_collection.name
+                    left.operator("output.toggle_export_source_expand", text=root_collection.name,
+                                  icon='FILE', emboss=False).collection_name = root_collection.name
                     right = split.row()
                     right.alignment = 'RIGHT'
                     right.prop(root_collection, "replicant_export", text="")
@@ -195,9 +221,12 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
                     sub_box.enabled = root_collection.replicant_export
                     split = sub_box.split(factor=0.35, align=True)
                     col1 = split.column()
-                    col1.label(text="Original Mesh PACK:", icon='FILE_ALIAS')
+                    col1.label(text="Original PACK:", icon='FILE_ALIAS')
                     col2 = split.column()
-                    col2.prop(root_collection, "replicant_original_mesh_pack", text="")
+                    col2.prop(root_collection, "replicant_original_pack", text="")
+                    if is_motion_collection(root_collection):
+                        motion_sources(sub_box, root_collection)
+                        continue
                     for cjf_collection in [c for c in root_collection.children if cjf_file_name(c)]:
                         split = sub_box.split(factor=0.35, align=True)
                         split.label(text=cjf_collection.name, icon='ARMATURE_DATA')
@@ -218,7 +247,7 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
                     for collection in  valid_collections:
                         split = sub_box.split(factor=0.35, align=True)
                         col1 = split.column()
-                        col1.label(text=collection.name, icon='FILE')
+                        col1.label(text=collection.name, icon='MESH_MONKEY')
                         col2 = split.column()
                         row = col2.row()
                         row.prop(collection, "replicant_lod_distance")
@@ -227,22 +256,56 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
         layout.separator(type='LINE')
 
         mesh_export(layout, context)
+        motion_export(layout, context)
         material_export(layout, context)
         texture_export(layout, context)
         archive_export(layout, context)
+
+# Runs on every redraw, so it only reads cached motion names.
+def motion_sources(layout: UILayout, collection) -> None:
+    for amt_obj in (o for o in collection.objects if o.type == 'ARMATURE'):
+        layout.label(text=amt_obj.name, icon='ARMATURE_DATA')
+    original = original_motion_names(collection.replicant_original_pack)
+    names = [node_name(a.name) for a in bpy.data.actions if a.replicant_motion_pack == collection]
+    row = layout.row()
+    if original is None:
+        row.alert = True
+        row.label(text=f"{len(names)} action(s); the original PACK can't be read", icon='ERROR')
+        return
+    original = set(original)
+    replacing = sum(1 for name in names if name in original)
+    row.label(text=f"{replacing} of {len(original)} original motions, {len(names) - replacing} new", icon='ACTION')
+
+def motion_export(layout: UILayout, context: Context):
+    box = layout.box()
+    header = box.row(align=True)
+    header.alignment = 'LEFT'
+    section_header(header, context.scene, "replicant_show_motion_export", "Motion PACK Export", 'ACTION')
+
+    if not context.scene.replicant_show_motion_export:
+        return
+
+    collections = get_motion_export_collections()
+    if not collections:
+        box = box.box()
+        box.label(text="None found", icon='INFO')
+        return
+
+    packs_box = box.box()
+    for collection in collections:
+        packs_box.label(text=os.path.basename(bpy.path.abspath(collection.replicant_original_pack)) or collection.name, icon='FILE')
+
+    # Export button
+    row = box.row()
+    row.scale_y = 2.0
+    op = row.operator("export.replicant_pack", text="Export Motion PACK(s)", icon='EXPORT')
+    op.type = 'MOTION'
 
 def mesh_export(layout: UILayout, context: Context):
     box = layout.box()
     header = box.row(align=True)
     header.alignment = 'LEFT'
-    header.prop(context.scene, "replicant_show_mesh_export",
-                text="",
-                icon='TRIA_DOWN' if context.scene.replicant_show_mesh_export else 'TRIA_RIGHT',
-                icon_only=True, emboss=False)
-    header.prop(context.scene, "replicant_show_mesh_export",
-                text="Mesh PACK Export",
-                icon='MESH_MONKEY',
-                emboss=False, toggle=True)
+    section_header(header, context.scene, "replicant_show_mesh_export", "Mesh PACK Export", 'MESH_MONKEY')
 
     if not context.scene.replicant_show_mesh_export:
         return
@@ -252,6 +315,10 @@ def mesh_export(layout: UILayout, context: Context):
         box = box.box()
         box.label(text="None found", icon='INFO')
         return
+
+    packs_box = box.box()
+    for root in export_collections:
+        packs_box.label(text=root.name, icon='FILE')
 
     pp_box = box.box()
     pp_box.label(text="Non-Destructive Preprocessing - It won't touch your actual objects™", icon='PRESET')
@@ -272,14 +339,7 @@ def material_export(layout: UILayout, context: Context):
     box = layout.box()
     header = box.row(align=True)
     header.alignment = 'LEFT'
-    header.prop(context.scene, "replicant_show_material_export",
-                text="",
-                icon='TRIA_DOWN' if context.scene.replicant_show_material_export else 'TRIA_RIGHT',
-                icon_only=True, emboss=False)
-    header.prop(context.scene, "replicant_show_material_export",
-                text="Material PACK Export",
-                icon='MATERIAL',
-                emboss=False, toggle=True)
+    section_header(header, context.scene, "replicant_show_material_export", "Material PACK Export", 'MATERIAL')
 
     if not context.scene.replicant_show_material_export:
         return
@@ -298,7 +358,7 @@ def material_export(layout: UILayout, context: Context):
             duplicate = True
         listed_paths.add((material.replicant_pack_path, material.replicant_export))
         row = mats_box.row()
-        icon = 'NODE_SOCKET_SHADER'
+        icon = 'FILE'
         if duplicate:
             row.alert = True
             icon = 'ERROR'
@@ -325,14 +385,7 @@ def texture_export(layout: UILayout, context: Context):
     box = layout.box()
     header = box.row(align=True)
     header.alignment = 'LEFT'
-    header.prop(context.scene, "replicant_show_texture_export",
-                text="",
-                icon='TRIA_DOWN' if context.scene.replicant_show_texture_export else 'TRIA_RIGHT',
-                icon_only=True, emboss=False)
-    header.prop(context.scene, "replicant_show_texture_export",
-                text="Texture PACK Export",
-                icon='TEXTURE',
-                emboss=False, toggle=True)
+    section_header(header, context.scene, "replicant_show_texture_export", "Texture PACK Export", 'TEXTURE')
 
     if not context.scene.replicant_show_texture_export:
         return
@@ -372,7 +425,7 @@ def texture_export(layout: UILayout, context: Context):
         toggle_op.pack_path = pack
 
         # Show pack path as label
-        pack_header.label(text=pack, icon='FILE_FOLDER')
+        pack_header.label(text=pack, icon='FILE')
 
         # Rename button
         rename_op = pack_header.operator("output.rename_texture_pack", text="", icon='GREASEPENCIL', emboss=False)
@@ -435,14 +488,7 @@ def archive_export(layout: UILayout, context: Context):
     box = layout.box()
     header = box.row(align=True)
     header.alignment = 'LEFT'
-    header.prop(context.scene, "replicant_show_archive_export",
-                text="",
-                icon='TRIA_DOWN' if context.scene.replicant_show_archive_export else 'TRIA_RIGHT',
-                icon_only=True, emboss=False)
-    header.prop(context.scene, "replicant_show_archive_export",
-                text="UnsealedVerses - Archive Export",
-                icon='OUTLINER_COLLECTION',
-                emboss=False, toggle=True)
+    section_header(header, context.scene, "replicant_show_archive_export", "UnsealedVerses - Archive Export", 'OUTLINER_COLLECTION')
 
     if not context.scene.replicant_show_archive_export:
         return
@@ -514,6 +560,8 @@ def register():
     # Register operators
     bpy.utils.register_class(OUTPUT_OT_toggle_archive_directory_expand)
     bpy.utils.register_class(OUTPUT_OT_toggle_texture_pack_expand)
+    bpy.utils.register_class(OUTPUT_OT_toggle_export_source_expand)
+    bpy.utils.register_class(OUTPUT_OT_toggle_section)
     bpy.utils.register_class(OUTPUT_OT_rename_texture_pack)
     bpy.utils.register_class(PreprocessingSteps)
 
@@ -534,6 +582,10 @@ def register():
         name="Show Mesh PACK Export",
         default=False
     )
+    bpy.types.Scene.replicant_show_motion_export = bpy.props.BoolProperty(
+        name="Show Motion PACK Export",
+        default=False
+    )
     bpy.types.Scene.replicant_show_material_export = bpy.props.BoolProperty(
         name="Show Material PACK Export",
         default=False
@@ -547,9 +599,9 @@ def register():
         default=False
     )
 
-    bpy.types.Collection.replicant_original_mesh_pack = StringProperty(
-        name="Original Mesh PACK",
-        description="Path to the original mesh PACK file",
+    bpy.types.Collection.replicant_original_pack = StringProperty(
+        name="Original PACK",
+        description="Path to the original PACK file",
         default="",
         subtype='FILE_PATH'
     )
@@ -589,9 +641,10 @@ def unregister():
     del bpy.types.Scene.replicant_preprocessing_steps
     del bpy.types.Scene.replicant_show_archive_export
     del bpy.types.Scene.replicant_show_mesh_export
+    del bpy.types.Scene.replicant_show_motion_export
     del bpy.types.Scene.replicant_show_material_export
     del bpy.types.Scene.replicant_show_texture_export
-    del bpy.types.Collection.replicant_original_mesh_pack
+    del bpy.types.Collection.replicant_original_pack
     del bpy.types.Scene.replicant_expanded_texture_packs
     del bpy.types.Scene.replicant_archive_root
     del bpy.types.Collection.replicant_export
@@ -599,5 +652,7 @@ def unregister():
     # Unregister operators
     bpy.utils.unregister_class(PreprocessingSteps)
     bpy.utils.unregister_class(OUTPUT_OT_rename_texture_pack)
+    bpy.utils.unregister_class(OUTPUT_OT_toggle_section)
+    bpy.utils.unregister_class(OUTPUT_OT_toggle_export_source_expand)
     bpy.utils.unregister_class(OUTPUT_OT_toggle_texture_pack_expand)
     bpy.utils.unregister_class(OUTPUT_OT_toggle_archive_directory_expand)

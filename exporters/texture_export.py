@@ -14,10 +14,15 @@ from ..classes.asset_package import tpXonAssetHeader
 from ..classes.binary_writer import BinaryWriter
 from ..classes.bxon import BXON
 from ..classes.pack import Pack, PackAssetPackage, PackFile, PackFileData
+from ..ui.progress import run_to_end
 from ..util import fnv1, get_export_collections_materials, log
 
 
 def export(operator):
+    return run_to_end(export_steps(operator))
+
+
+def export_steps(operator):
     texture_pack = operator.texture_pack
     filepath: str = operator.filepath
     filename = os.path.basename(filepath)
@@ -62,8 +67,12 @@ def export(operator):
 
     texture_paths = set()
 
+    total_samplers = max(sum(len(mat.replicant_texture_samplers) for mat in materials), 1)
+    seen_samplers = 0
     for mat in materials:
         for sampler in mat.replicant_texture_samplers:
+            yield 0.9 * seen_samplers / total_samplers, f"Texture {os.path.basename(sampler.texture_path)}"
+            seen_samplers += 1
             if sampler.texture_path in texture_paths:
                 continue
             else:
@@ -140,6 +149,7 @@ def export(operator):
     log.d(f"Finished generating data in {gen_end - start:.4f} seconds.")
     log.d("Writing new PACK file...")
     write_start = time.perf_counter()
+    yield 0.9, f"Writing {filename}"
     pack.to_file(filepath)
     end = time.perf_counter()
     log.d(f"Finished writing {filepath} in {end - write_start:.4f} seconds.")

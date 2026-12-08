@@ -5,6 +5,7 @@ from .levelData_import import importLevelData
 from ..classes.pack import *
 from .mesh_import import construct_meshes
 from .material_import import construct_materials, extract_textures, setup_texture_sampler_dxgi_data
+from ..ui.progress import run_to_end, scaled
 from ..util import log
 
 imported_texture_packs = []
@@ -16,15 +17,22 @@ def clear_import_lists():
     imported_texture_packs.clear()
 
 def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool, addon_name: str,
-         pack: Pack | None = None, skeleton_path: str | None = None):
+         pack: Pack | None = None, skeleton_path: str | None = None, skip_lods: bool = False):
+    run_to_end(main_steps(pack_path, do_extract_textures, do_construct_materials, addon_name, pack, skeleton_path, skip_lods))
+
+def main_steps(pack_path: str, do_extract_textures: bool, do_construct_materials: bool, addon_name: str,
+               pack: Pack | None = None, skeleton_path: str | None = None, skip_lods: bool = False):
     pack_directory = os.path.dirname(os.path.abspath(pack_path))
+    pack_filename = os.path.basename(pack_path)
+    mesh_end = 0.4 if do_extract_textures or do_construct_materials else 1.0
 
     # Import meshes
     if pack is None:
+        yield 0.0, f"{pack_filename}: reading"
         log.i(f"Parsing Mesh PACK file... {pack_path}")
         pack = Pack.from_file(pack_path)
 
-    construct_meshes(pack_path, pack, skeleton_path)
+    yield from scaled(construct_meshes(pack_path, pack, skeleton_path, skip_lods), 0.0, mesh_end)
     # importLevelData(pack.levelData, addon_name)
 
     # Import materials + textures
@@ -43,6 +51,7 @@ def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool
                     continue
             
             if (material_pack_path not in imported_material_packs):
+                yield mesh_end, f"Reading {material_pack_filename}"
                 log.i(f"Parsing Material PACK file... {import_entry.path}")
                 material_pack = Pack.from_file(material_pack_path)
                 imported_material_packs.append(material_pack_path)
@@ -80,6 +89,7 @@ def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool
                         continue
 
                 if (texture_pack_path not in imported_texture_packs):
+                    yield mesh_end + 0.05, f"Reading {texture_pack_filename}"
                     log.i(f"Parsing Texture PACK file... {import_entry.path}")
                     texture_pack = Pack.from_file(texture_pack_path)
                     imported_texture_packs.append(texture_pack_path)
@@ -93,10 +103,10 @@ def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool
                         log.w(f"{import_entry.path} did not contain any textures, skipping...")
 
         if do_extract_textures:
-            failed_texture_files: list[PackFile] = extract_textures(pack_directory, texture_packs)
+            failed_texture_files: list[PackFile] = yield from scaled(extract_textures(pack_directory, texture_packs), 0.45, 0.85)
 
         if do_construct_materials:
-            construct_materials(pack_directory, material_packs)
+            yield from scaled(construct_materials(pack_directory, material_packs), 0.85, 1.0)
             if len(texture_packs) > 0:
                 setup_texture_sampler_dxgi_data(texture_packs)
 
@@ -108,8 +118,9 @@ def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool
 def only_extract_textures(pack_path: str, addon_name: str):
     pack_directory = os.path.dirname(os.path.abspath(pack_path))
 
+    yield 0.0, f"{os.path.basename(pack_path)}: reading"
     texturePack = Pack.from_file(pack_path)
-    failed_texture_files: list[PackFile] = extract_textures(pack_directory, [texturePack])
+    failed_texture_files: list[PackFile] = yield from extract_textures(pack_directory, [texturePack])
 
     if len(failed_texture_files) > 0:
         report_failed_textures(failed_texture_files)

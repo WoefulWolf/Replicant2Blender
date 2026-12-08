@@ -1,4 +1,5 @@
 import os
+import re
 from bmesh.types import BMesh
 
 from ..classes.mesh_asset import tpGxMeshAssetV2
@@ -35,12 +36,17 @@ def build_pack_armatures(pack: Pack, pack_name: str, collection, heads: list[tpG
             log.e(f"Could not read a skeleton from {skeleton_path}, building it from the mesh instead: {e}")
     return [build_armature(f"{pack_name}.mesh", collection, skinned, None)]
 
-def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = None):
+# Every LOD mesh in the game is named <name>.lod<n>.rmesh.
+LOD_NAME = re.compile(r'\.lod\d+\.rmesh$')
+
+
+def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = None, skip_lods: bool = False):
     log.i("Generating Blender Objects...")
 
     pack_filename = os.path.basename(pack_path)
+    yield 0.0, f"{pack_filename}: building skeleton"
     pack_collection = bpy.data.collections.new(pack_filename)
-    pack_collection.replicant_original_mesh_pack = pack_path
+    pack_collection.replicant_original_pack = pack_path
     pack_collection.replicant_export = True
     
     bpy.context.scene.collection.children.link(pack_collection)
@@ -49,8 +55,11 @@ def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = Non
     armatures = build_pack_armatures(pack, pack_filename, pack_collection, heads, skeleton_path)
     build_node_empties(pack_collection, heads, armatures[0] if armatures else None)
 
+    mesh_files = [f for f in pack.files if f.content and f.content.asset_type == "tpGxMeshHead" and not (skip_lods and LOD_NAME.search(f.name))]
+    total_objects = sum(len(f.content.asset_data.objects) for f in mesh_files)
+    built = 0
     for i, file in enumerate(pack.files):
-        if file.content is None or file.content.asset_type != "tpGxMeshHead":
+        if not any(file is f for f in mesh_files):
             continue
         mesh_file = file
 
@@ -88,6 +97,8 @@ def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = Non
         # Create objects
         for k in range(len(mesh_head.objects)):
             obj_name = mesh_file.name + str(k)
+            yield built / max(total_objects, 1), f"{pack_filename}: {obj_name}"
+            built += 1
 
             b_mesh = bpy.data.meshes.new(obj_name)
             b_obj = bpy.data.objects.new(obj_name, b_mesh)

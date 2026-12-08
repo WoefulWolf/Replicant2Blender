@@ -6,7 +6,7 @@ import re
 import struct
 from typing import Tuple
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Quaternion, Vector
 from bpy.types import Collection, Context, Material, Object, UILayout
 import numpy as np
 from datetime import datetime
@@ -215,3 +215,50 @@ CJF_COLLECTION_NAME = re.compile(r"^(?P<file>.+\.cjfs?)(?:\.\d{3})?$")
 def cjf_file_name(collection: Collection) -> str | None:
     match = CJF_COLLECTION_NAME.match(collection.name)
     return match["file"] if match else None
+
+BONE_AXES_ROTATION = BONE_AXES.to_quaternion()
+TO_BONE_AXES_ROTATION = BONE_AXES_ROTATION.inverted()
+
+# Rest transform relative to the parent, in game axes (the space CMF tracks use).
+def rest_local(bone) -> tuple[Vector, Quaternion]:
+    parent_world = joint_world(bone.parent) if bone.parent else Matrix.Identity(4)
+    position, rotation, _ = (parent_world.inverted() @ joint_world(bone)).decompose()
+    return position, rotation
+
+def is_motion_collection(collection: Collection) -> bool:
+    return (bpy.context.scene.collection.children.get(collection.name) == collection
+            and not any(o.type == 'MESH' for o in collection.all_objects)
+            and any(o.type == 'ARMATURE' for o in collection.objects))
+
+def get_motion_export_collections() -> list[Collection]:
+    return [col for col in bpy.context.scene.collection.children if is_motion_collection(col) and col.replicant_export]
+
+def action_fcurves(action) -> list:
+    # Blender 5.0 removed Action.fcurves; layered actions keep F-curves in channelbags.
+    if hasattr(action, "fcurves"):
+        return list(action.fcurves)
+    return [fcurve for layer in action.layers for strip in layer.strips for bag in strip.channelbags for fcurve in bag.fcurves]
+
+BONE_DATA_PATH = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\]\.(\w+)$')
+
+def bone_curves(action) -> dict[str, dict[str, list]]:
+    curves: dict[str, dict[str, list]] = {}
+    for fcurve in action_fcurves(action):
+        match = BONE_DATA_PATH.match(fcurve.data_path)
+        if match:
+            curves.setdefault(bpy.utils.unescape_identifier(match[1]), {}).setdefault(match[2], []).append(fcurve)
+    return curves
+
+# Returns the armature an action was made for, or why there is none.
+def pick_armature(action, armatures: list[Object]) -> Object | str:
+    bones = set(bone_curves(action))
+    matches = [a for a in armatures if bones <= set(a.pose.bones.keys())]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        missing = min((sorted(bones - set(a.pose.bones.keys())) for a in armatures), key=len, default=sorted(bones))
+        return f"no armature has bone(s) {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}"
+    playing = [a for a in matches if a.animation_data and a.animation_data.action == action]
+    if len(playing) == 1:
+        return playing[0]
+    return f"fits {', '.join(a.name for a in matches)}; play it on one of them to choose"

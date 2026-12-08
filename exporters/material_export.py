@@ -9,10 +9,15 @@ from ..classes.binary_writer import BinaryWriter
 from ..classes.asset_package import Asset, tpXonAssetHeader
 from ..classes.common import Import
 from ..classes.pack import Pack, PackAssetPackage
+from ..ui.progress import run_to_end
 from ..util import fnv1, get_export_collections_materials, log
 
 
 def export(operator):
+    return run_to_end(export_steps(operator))
+
+
+def export_steps(operator):
     directory = operator.directory
 
     start = time.perf_counter()
@@ -21,8 +26,9 @@ def export(operator):
     materials = [m for m in get_export_collections_materials() if m.replicant_master_material and m.replicant_export]
 
     log.i(f"Found {len(materials)} material instances to export")
-    for mat in materials:
+    for n, mat in enumerate(materials):
         filename = os.path.basename(mat.replicant_pack_path)
+        yield 0.8 * n / len(materials), f"Material {filename}"
         filepath = os.path.join(directory, filename)
         
         import_paths: set[str] = set()
@@ -122,7 +128,8 @@ def export(operator):
     log.d(f"Finished generating data in {gen_end - start:.4f} seconds.")
     log.d("Writing new PACK file(s)...")
     write_start = time.perf_counter()
-    for filepath, pack in packs:
+    for n, (filepath, pack) in enumerate(packs):
+        yield 0.8 + 0.2 * n / len(packs), f"Writing {os.path.basename(filepath)}"
         pack.to_file(filepath)
         log.d(f"Finished writing {filepath}...")
     end = time.perf_counter()

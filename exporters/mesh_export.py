@@ -15,6 +15,7 @@ from ..classes.mesh_head import MaterialGroup, tpGxMeshHead
 from ..classes.mesh_head import Material as MeshHeadMaterial
 from ..classes.pack import Pack, PackFile
 from ..classes.asset_package import tpXonAssetHeader
+from ..ui.progress import run_to_end
 from ..util import fnv1, get_collection_objects, get_export_collections, log
 from ..operators.triangulate import triangulate_mesh
 from ..operators.rip_mesh_uv_islands import rip_mesh_uv_islands
@@ -271,6 +272,9 @@ def preprocess_mesh_for_export(obj: Object):
         log.d(f"  Removed {removed} loose vertex/vertices")
 
 def export(operator):
+    return run_to_end(export_steps(operator))
+
+def export_steps(operator):
     directory: str = operator.directory
     scene = bpy.context.scene
 
@@ -286,7 +290,7 @@ def export(operator):
     # Collect all objects that will be exported
     all_objects_to_export = []
     for root, collections in export_collections.items():
-        original_pack_path = root.replicant_original_mesh_pack
+        original_pack_path = root.replicant_original_pack
         if not original_pack_path:
             operator.report({'ERROR'}, "No original mesh PACK file specified")
             return {'CANCELLED'}
@@ -300,19 +304,22 @@ def export(operator):
             all_objects_to_export.extend(b_objs)
 
     # Create temporary duplicates and preprocess them
+    yield 0.0, "Duplicating meshes"
     log.i("Creating temporary duplicates for safe exporting...")
     with temporary_mesh_duplicates(all_objects_to_export) as duplicates_map:
 
         # Preprocess all duplicates.
         log.i("Preprocessing meshes...")
-        for duplicate in duplicates_map.values():
+        for n, duplicate in enumerate(duplicates_map.values()):
+            yield 0.05 + 0.25 * n / len(duplicates_map), f"Preprocessing {duplicate.name}"
             preprocess_mesh_for_export(duplicate)
         log.i("Exporting preprocessed meshes...")
+        exported = 0
 
         # Now perform the actual export using the duplicates
         for root, collections in export_collections.items():
             # Get the original mesh pack path
-            original_pack_path = root.replicant_original_mesh_pack
+            original_pack_path = root.replicant_original_pack
 
             if not original_pack_path:
                 operator.report({'ERROR'}, "No original mesh PACK file specified")
@@ -405,6 +412,8 @@ def export(operator):
 
                 log.d("Generating mesh data...")
                 for i, (b_obj_original, b_obj) in enumerate(zip(b_objs_original, b_objs)):
+                    yield 0.3 + 0.6 * exported / max(len(all_objects_to_export), 1), f"{root.name}: {b_obj.name}"
+                    exported += 1
                     log.d(f"\t{b_obj.name}...")
                     # Update imports using original object (for material references)
                     update_imports(pack, b_obj_original)
@@ -531,7 +540,8 @@ def export(operator):
     log.d(f"Finished generating data in {gen_end - start:.4f} seconds.")
     log.d("Writing new PACK file(s)...")
     write_start = time.perf_counter()
-    for filepath, pack in packs:
+    for n, (filepath, pack) in enumerate(packs):
+        yield 0.9 + 0.1 * n / len(packs), f"Writing {os.path.basename(filepath)}"
         pack.to_file(filepath)
         log.d(f"Finished writing {filepath}...")
     end = time.perf_counter()

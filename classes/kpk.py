@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import BinaryIO
 
+from .binary_writer import BinaryWriter
+
 MAGICS = (b'KPK\x7f', b'KPKy')
 
 
@@ -44,6 +46,22 @@ class KPK:
     @classmethod
     def from_bytes(cls, data: bytes) -> 'KPK':
         return cls.from_stream(BytesIO(data))
+
+    # Only flat, unnamed KPKs, which is what motion PACKs use.
+    @staticmethod
+    def to_bytes(entries: list[bytes]) -> bytes:
+        writer = BinaryWriter()
+        writer.write_struct('<4sII', MAGICS[0], len(entries), 0)
+        offset_placeholders = [writer.write_placeholder('<I', 0) for _ in entries]
+        writer.write_struct(f'<{len(entries)}I', *(len(entry) for entry in entries))
+        writer.write_struct('<I', 0)
+
+        # Entries start on 64-byte boundaries
+        for placeholder, entry in zip(offset_placeholders, entries):
+            writer.align(64)
+            writer.patch_placeholder(placeholder, writer.tell())
+            writer.write(entry)
+        return writer.get_bytes()
 
     def all_files(self) -> list[KPKFile]:
         files = []

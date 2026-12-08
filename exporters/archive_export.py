@@ -10,6 +10,7 @@ from bpy_extras.io_utils import ExportHelper
 
 import zstandard as zstd
 
+from ..ui.progress import ProgressOperator, run_to_end
 from ..util import label_multiline, log
 from ..classes.binary_writer import BinaryWriter
 from ..classes.bxon import BXON
@@ -84,7 +85,7 @@ def scan_inputs(input_dirs: list[str | Path]) -> list[ArchiveInput]:
     return inputs
 
 
-def build_separate_frames(output_path: Path, inputs: list[ArchiveInput]) -> list[ArchiveEntryInfo]:
+def build_separate_frames(output_path: Path, inputs: list[ArchiveInput]):
     """
     SeparateFrames mode (load type 1/2 — STREAM / STREAM_ONDEMAND).
 
@@ -94,7 +95,8 @@ def build_separate_frames(output_path: Path, inputs: list[ArchiveInput]) -> list
     """
     entries: list[ArchiveEntryInfo] = []
     with open(output_path, 'wb') as arc:
-        for inp in inputs:
+        for n, inp in enumerate(inputs):
+            yield n / len(inputs), f"Compressing {inp.name}"
             serialized_size, resource_size, _total = get_pack_file_sizes(inp.full_path)
 
             with open(inp.full_path, 'rb') as src:
@@ -120,7 +122,7 @@ def build_separate_frames(output_path: Path, inputs: list[ArchiveInput]) -> list
     return entries
 
 
-def build_single_stream(output_path: Path, inputs: list[ArchiveInput]) -> list[ArchiveEntryInfo]:
+def build_single_stream(output_path: Path, inputs: list[ArchiveInput]):
     """
     SingleStream mode (load type 0 — PRELOAD_DECOMPRESS).
 
@@ -131,7 +133,8 @@ def build_single_stream(output_path: Path, inputs: list[ArchiveInput]) -> list[A
     uncompressed = bytearray()
     entries: list[ArchiveEntryInfo] = []
 
-    for inp in inputs:
+    for n, inp in enumerate(inputs):
+        yield 0.5 * n / len(inputs), f"Reading {inp.name}"
         serialized_size, resource_size, _total = get_pack_file_sizes(inp.full_path)
 
         pad = (SECTOR_ALIGNMENT - len(uncompressed) % SECTOR_ALIGNMENT) % SECTOR_ALIGNMENT
@@ -151,6 +154,7 @@ def build_single_stream(output_path: Path, inputs: list[ArchiveInput]) -> list[A
             pack_resource_size=resource_size,
         ))
 
+    yield 0.5, "Compressing archive"
     compressed = zstd_compress(bytes(uncompressed))
     with open(output_path, 'wb') as arc:
         arc.write(compressed)
@@ -158,14 +162,14 @@ def build_single_stream(output_path: Path, inputs: list[ArchiveInput]) -> list[A
     return entries
 
 
-def build_arc(output_path: Path | str, inputs: list[ArchiveInput], load_type: ArchiveLoadType = ArchiveLoadType.STREAM) -> list[ArchiveEntryInfo]:
+def build_arc(output_path: Path | str, inputs: list[ArchiveInput], load_type: ArchiveLoadType = ArchiveLoadType.STREAM):
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     if load_type == ArchiveLoadType.PRELOAD_DECOMPRESS:
-        return build_single_stream(output_path, inputs)
+        return (yield from build_single_stream(output_path, inputs))
     else:
-        return build_separate_frames(output_path, inputs)
+        return (yield from build_separate_frames(output_path, inputs))
 
 
 def add_archive_entry(archives: list[TpArchiveEntry], filename: str, load_type: ArchiveLoadType) -> int:
@@ -227,7 +231,7 @@ def patch_index(existing_index_path: Path | str, output_arc_path: Path | str, in
     if not inputs:
         raise ValueError(f"No files found in input directories: {input_dirs}")
 
-    entries = build_arc(output_arc_path, inputs, load_type)
+    entries = run_to_end(build_arc(output_arc_path, inputs, load_type))
 
     with open(existing_index_path, 'rb') as f:
         compressed = f.read()
@@ -244,7 +248,7 @@ def patch_index(existing_index_path: Path | str, output_arc_path: Path | str, in
         f.write(serialize_param(param, bxon.version, bxon.project_id))
 
 
-def export(operator, load_type: ArchiveLoadType = ArchiveLoadType.STREAM) -> None:
+def export(operator, load_type: ArchiveLoadType = ArchiveLoadType.STREAM):
     filepath = operator.filepath
     archive_root = bpy.context.scene.replicant_archive_root
     input_dirs = [archive_root]
@@ -264,7 +268,7 @@ def export(operator, load_type: ArchiveLoadType = ArchiveLoadType.STREAM) -> Non
         log.d(f"Adding {input.full_path} to archive...")
 
     try:
-        entries = build_arc(output_arc_path, inputs, load_type)
+        entries = yield from build_arc(output_arc_path, inputs, load_type)
     except Exception as e:
         log.e(f"Failed to build archive: {e}")
         operator.report({'ERROR'}, f"Failed to build archive: {e}")
@@ -309,7 +313,7 @@ def export(operator, load_type: ArchiveLoadType = ArchiveLoadType.STREAM) -> Non
     return {'FINISHED'}
 
 
-class EXPORT_OT_replicant_archive(Operator, ExportHelper):
+class EXPORT_OT_replicant_archive(ProgressOperator, Operator, ExportHelper):
     bl_idname = "export.replicant_archive"
     bl_label = "Export Archive"
     bl_description = "Export directories to NieR Replicant archive format"
@@ -364,7 +368,7 @@ class EXPORT_OT_replicant_archive(Operator, ExportHelper):
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):
-        return export(self)
+        return self.run_steps(context, export(self))
 
 
 def register():

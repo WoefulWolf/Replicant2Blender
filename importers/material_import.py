@@ -134,8 +134,9 @@ def construct_materials(pack_dir: str, material_packs: list[Pack]):
     comRGB_name = "ShaderNodeCombineRGB" if bpy.app.version < (5, 0, 0) else "ShaderNodeCombineColor"
     comRGB_output = 'Image' if bpy.app.version < (5, 0, 0) else "Color"
 
-    for pack in material_packs:
+    for done, pack in enumerate(material_packs):
         material_name = pack.asset_packages[0].name
+        yield done / len(material_packs), f"Material {material_name}"
         material_asset_header: tpXonAssetHeader = pack.asset_packages[0].content.asset_data
         material_instance: tpGxMaterialInstanceV2 = material_asset_header.assets[0].asset_content
 
@@ -176,6 +177,8 @@ def extract_textures(pack_dir: str, texture_packs: list[Pack]):
     failed_texture_files: list[PackFile] = []
     extracted_textures_paths: list[str] = []
 
+    total_files = max(sum(len(p.files) for p in texture_packs), 1)
+    seen_files = 0
     for pack in texture_packs:
         log.i("Extracting textures...")
 
@@ -192,6 +195,8 @@ def extract_textures(pack_dir: str, texture_packs: list[Pack]):
 
         k = 0
         for idx, file in enumerate(pack.files):
+            yield 0.3 * seen_files / total_files, f"Extracting {file.name}"
+            seen_files += 1
             if ".rtex" not in file.name:
                 log.w(f"{file.name} is not a texture. Skipping...")
                 continue
@@ -330,6 +335,7 @@ def extract_textures(pack_dir: str, texture_packs: list[Pack]):
 
         failed_conversions = 0
         for idx, texture_path in enumerate(extracted_textures_paths):
+            yield 0.3 + 0.7 * idx / len(extracted_textures_paths), f"Converting {os.path.basename(texture_path)}"
             try:
                 directory = os.path.dirname(texture_path)
                 converted_path = directory + "\\converted\\"

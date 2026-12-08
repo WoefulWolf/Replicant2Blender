@@ -9,6 +9,7 @@ from ..classes.cjf import CJF, MAGIC as CJF_MAGIC
 from ..classes.common import Import
 from ..classes.mesh_head import tpGxMeshHead
 from ..classes.pack import Pack, PackHeader
+from ..exporters.mesh_export import get_all_layer_collections_recursive
 from ..util import BONE_AXES, Y_UP_TO_Z_UP, joint_world, log, matrix_from_cjf
 
 
@@ -181,14 +182,18 @@ def build_node_empties(collection, heads: list[tpGxMeshHead], amt_obj) -> None:
         return world[name]
 
     empties = {}
+    nodes_collection = None
     for name in nodes:
         # Bones already stand for their own nodes.
         if is_bone(name):
             continue
+        if nodes_collection is None:
+            nodes_collection = bpy.data.collections.new("Nodes")
+            collection.children.link(nodes_collection)
         empty = bpy.data.objects.new(name, None)
         empty.empty_display_type = 'PLAIN_AXES'
         empty.empty_display_size = 0.05
-        collection.objects.link(empty)
+        nodes_collection.objects.link(empty)
         empties[name] = empty
 
     for name, empty in empties.items():
@@ -210,3 +215,8 @@ def build_node_empties(collection, heads: list[tpGxMeshHead], amt_obj) -> None:
         if holder and ancestor is None:
             amt_obj.parent = empties[holder]
             amt_obj.matrix_world = Y_UP_TO_Z_UP
+
+    if nodes_collection:
+        layer_collection = next(lc for lc in get_all_layer_collections_recursive(bpy.context.view_layer.layer_collection)
+                                if lc.collection == nodes_collection)
+        layer_collection.hide_viewport = True
