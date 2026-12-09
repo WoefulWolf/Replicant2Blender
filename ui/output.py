@@ -524,7 +524,13 @@ def archive_export(layout: UILayout, context: Context):
     # Get set of expanded dirs
     expanded_dirs = set(context.scene.replicant_expanded_archive_directories.split(',')) if context.scene.replicant_expanded_archive_directories else set()
 
-    for dir in archive_directories.keys():
+    files_header = box.row(align=True)
+    files_header.alignment = 'LEFT'
+    file_count = sum(len(files) for files in archive_directories.values())
+    section_header(files_header, context.scene, "replicant_show_archive_files",
+                   f"{len(archive_directories)} folders, {file_count} files", 'FILE_FOLDER')
+
+    for dir in archive_directories.keys() if context.scene.replicant_show_archive_files else ():
         dir_box = box.box()
 
         # Dir header with collapse/expand toggle and dir name
@@ -544,7 +550,7 @@ def archive_export(layout: UILayout, context: Context):
 
         files_box = dir_box.box()
         for file in archive_directories[dir]:
-            files_box.label(text=file, icon='DOT')
+            files_box.label(text=file, icon='FILE')
 
     # Export button
     row = box.row()
@@ -598,6 +604,10 @@ def register():
         name="Show Archive Export",
         default=False
     )
+    bpy.types.Scene.replicant_show_archive_files = bpy.props.BoolProperty(
+        name="Show Archive Files",
+        default=False
+    )
 
     bpy.types.Collection.replicant_original_pack = StringProperty(
         name="Original PACK",
@@ -640,6 +650,7 @@ def unregister():
 
     del bpy.types.Scene.replicant_preprocessing_steps
     del bpy.types.Scene.replicant_show_archive_export
+    del bpy.types.Scene.replicant_show_archive_files
     del bpy.types.Scene.replicant_show_mesh_export
     del bpy.types.Scene.replicant_show_motion_export
     del bpy.types.Scene.replicant_show_material_export
