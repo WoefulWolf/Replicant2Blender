@@ -27,11 +27,11 @@ def motions_from_pack(pack: Pack, name_filter: str = "") -> list[CMF]:
     return motions
 
 
-# Version 3 motions name their joints; older ones rely on the CJF joint order.
+# Version 3 motions name their joints, matched case-sensitively as the game does; older ones rely on the CJF joint order.
 def bones_for_joints(amt_obj, cmf: CMF) -> list:
     if cmf.joint_names:
-        bones = {b.name.upper(): b for b in amt_obj.pose.bones}
-        return [bones.get(name.upper()) for name in cmf.joint_names]
+        bones = {node_name(b.name): b for b in amt_obj.pose.bones}
+        return [bones.get(name) for name in cmf.joint_names]
     bones = {b.bone.replicant_joint_index: b for b in amt_obj.pose.bones if b.bone.replicant_joint_index >= 0}
     return [bones.get(k) for k in range(len(cmf.rotations))]
 
@@ -86,16 +86,18 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
     # Blender only creates F-curves for an action that is assigned.
     amt_obj.animation_data.action = action
 
-    missing = 0
+    missing = skipped = 0
     for joint, pose_bone in enumerate(bones_for_joints(amt_obj, cmf)):
         if pose_bone is None:
             missing += 1
             continue
+        played = cmf.plays(joint)
+        skipped += not played and any((cmf.rotations[joint], cmf.positions[joint], cmf.scales[joint]))
         rest_position, rest_rotation = rest_local(pose_bone.bone)
         rest_rotation_inverse = rest_rotation.inverted()
         to_basis = TO_BONE_AXES_ROTATION @ rest_rotation_inverse
 
-        rotations = cmf.rotations[joint]
+        rotations = cmf.rotations[joint] if played else None
         if rotations:
             keys = []
             for value in rotations.values:
@@ -110,7 +112,7 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
             # A joint without a track stays at rest; keying that keeps another action's pose from lingering.
             add_curves(action, amt_obj, pose_bone, "rotation_quaternion", [0], [Quaternion()])
 
-        positions = cmf.positions[joint]
+        positions = cmf.positions[joint] if played else None
         # Constant locations are usually just the rest offset; dropping them lets edited bone lengths show.
         # Additive positions depend on their rotations, so they are kept.
         if drop_constant_locations and positions and not additive and pose_bone.parent and is_constant(positions):
@@ -125,7 +127,7 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
         else:
             add_curves(action, amt_obj, pose_bone, "location", [0], [Vector()])
 
-        scales = cmf.scales[joint]
+        scales = cmf.scales[joint] if played else None
         if scales:
             keys = [(BONE_AXES.inverted() @ Matrix.Diagonal((*s, 1)) @ BONE_AXES).to_scale() for s in scales.values]
             add_curves(action, amt_obj, pose_bone, "scale", scales.frames, keys)
@@ -134,13 +136,15 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
 
     if missing:
         log.w(f"{cmf.name}: {missing} of {len(cmf.rotations)} joints have no bone in {amt_obj.name}")
+    if skipped:
+        log.i(f"{cmf.name}: {skipped} tracks are masked off or past track 256, so the game ignores them; imported at rest")
     return action
 
 
 def full_match(amt_obj, cmf: CMF) -> bool:
     if cmf.joint_names:
-        bones = {b.name.upper() for b in amt_obj.pose.bones}
-        return all(name.upper() in bones for name in cmf.joint_names)
+        bones = {node_name(b.name) for b in amt_obj.pose.bones}
+        return all(name in bones for name in cmf.joint_names)
     # Motions can leave out a skeleton's last joints.
     return 0 < len(cmf.rotations) <= joint_count(amt_obj)
 

@@ -76,6 +76,11 @@ class CMF:
     scales: list[Track | None]  # per joint, local scale
     joint_names: list[str] = field(default_factory=list)  # version 3 only
 
+    # The game skips a track whose mask bit is clear or that lies past the mask, and poses its joint at rest.
+    # Track 0 also drives the root motion, whatever joint it names.
+    def plays(self, track: int) -> bool:
+        return track < 8 * len(self.joint_mask) and bool(self.joint_mask[track // 8] >> (track % 8) & 1)
+
     @classmethod
     def from_stream(cls, stream: BinaryIO) -> 'CMF':
         start_offset = stream.tell()

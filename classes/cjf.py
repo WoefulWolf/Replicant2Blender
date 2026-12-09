@@ -4,6 +4,8 @@ from io import BytesIO
 from typing import BinaryIO
 
 MAGIC = b'CJF\x01'
+# The game poses skeletons in fixed 256-joint buffers and crashes on larger ones
+MAX_JOINTS = 256
 
 
 def read_name(stream: BinaryIO) -> str:

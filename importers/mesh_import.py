@@ -10,7 +10,7 @@ from ..classes.mesh_data import BonesBuffer, NormalsBuffer, PositionsBuffer, UVs
 from ..classes.mesh_head import tpGxMeshHead
 from ..classes.pack import Pack, PackFile
 from ..util import log
-from .skeleton_import import armature_covers, build_armature, build_node_empties, read_cjf_from_file
+from .skeleton_import import armature_covers, bone_spelling, build_armature, build_node_empties, read_cjf_from_file
 
 from mathutils import Vector
 import bpy, bmesh, math
@@ -31,7 +31,7 @@ def build_pack_armatures(pack: Pack, pack_name: str, collection, heads: list[tpG
     if skeleton_path:
         try:
             cjf = read_cjf_from_file(skeleton_path)
-            return [build_armature(f"{os.path.basename(skeleton_path)}.{cjf.name}", collection, skinned, cjf)]
+            return [build_armature(f"{os.path.basename(skeleton_path)}.{cjf.name}", collection, skinned, cjf, respell=True)]
         except Exception as e:
             log.e(f"Could not read a skeleton from {skeleton_path}, building it from the mesh instead: {e}")
     return [build_armature(f"{pack_name}.mesh", collection, skinned, None)]
@@ -121,9 +121,10 @@ def construct_meshes(pack_path: str, pack: Pack, skeleton_path: str | None = Non
             b_mesh.normals_split_custom_set_from_vertices(normals_buffer.normals)
             b_mesh.update(calc_edges=True)
 
-            # Create vertex groups for bones
+            # Create vertex groups for bones, spelled like the armature's so they deform
+            spelling = bone_spelling(amt_obj) if amt_obj else {}
             for bone in mesh_head.bones:
-                b_obj.vertex_groups.new(name=bone.name)
+                b_obj.vertex_groups.new(name=spelling.get(bone.name.upper(), bone.name))
 
             # Assign colors
             colors_buffers: list[ColorsBuffer] = vertex_buffers.get_buffers_of_type(VertexBufferType.COLOR)

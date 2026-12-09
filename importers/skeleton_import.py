@@ -77,10 +77,12 @@ def read_cjf_from_file(path: str) -> CJF:
     return CJF.from_bytes(data[start:])
 
 
-def _joints_from_cjf(cjf: CJF, heads: list[tpGxMeshHead]) -> list[Joint]:
-    # Legacy CJFs use upper-case joint names; Blender bones take the mesh head's spelling.
-    spelled = {b.name.upper(): b.name for h in heads for b in h.bones}
-    spelled.update({n.name.upper(): n.name for h in heads for n in h.nodes if n.name.upper() not in spelled})
+def _joints_from_cjf(cjf: CJF, heads: list[tpGxMeshHead], respell: bool) -> list[Joint]:
+    # Legacy CJFs use upper-case joint names, so those bones take the mesh head's spelling. A pack's own CJF keeps its
+    # spelling even where the mesh head differs (kaine020 "head"): motions find joints by exact name, meshes don't.
+    spelled = {b.name.upper(): b.name for h in heads for b in h.bones} if respell else {}
+    if respell:
+        spelled.update({n.name.upper(): n.name for h in heads for n in h.nodes if n.name.upper() not in spelled})
     return [Joint(name=spelled.get(name.upper(), name), parent=cjf.parents[k],
                   world=matrix_from_cjf(cjf.matrices[k]), length=cjf.lengths[k], joint_index=k)
             for k, name in enumerate(cjf.joint_names)]
@@ -111,8 +113,8 @@ def _joints_from_mesh_heads(heads: list[tpGxMeshHead]) -> list[Joint]:
             for name in names]
 
 
-def build_armature(name: str, collection, heads: list[tpGxMeshHead], cjf: CJF | None) -> bpy.types.Object:
-    joints = _joints_from_cjf(cjf, heads) if cjf else _joints_from_mesh_heads(heads)
+def build_armature(name: str, collection, heads: list[tpGxMeshHead], cjf: CJF | None, respell: bool = False) -> bpy.types.Object:
+    joints = _joints_from_cjf(cjf, heads, respell) if cjf else _joints_from_mesh_heads(heads)
 
     positive = [j.length for j in joints if j.length > 1e-6]
     min_length = 0.1 * statistics.median(positive) if positive else 0.01
@@ -147,8 +149,14 @@ def build_armature(name: str, collection, heads: list[tpGxMeshHead], cjf: CJF | 
     return amt_obj
 
 
+# The game pairs mesh bones with joints case-insensitively.
+def bone_spelling(amt_obj) -> dict[str, str]:
+    return {b.name.upper(): b.name for b in amt_obj.data.bones}
+
+
 def armature_covers(amt_obj, head: tpGxMeshHead) -> bool:
-    return all(b.name in amt_obj.data.bones for b in head.bones)
+    spelling = bone_spelling(amt_obj)
+    return all(b.name.upper() in spelling for b in head.bones)
 
 
 def node_local_matrix(node) -> Matrix:
@@ -158,6 +166,8 @@ def node_local_matrix(node) -> Matrix:
 
 def build_node_empties(collection, heads: list[tpGxMeshHead], amt_obj) -> None:
     bones = amt_obj.data.bones if amt_obj else {}
+    # A joint's node may be spelled differently from its bone
+    spelling = bone_spelling(amt_obj) if amt_obj else {}
 
     def is_bone(name):
         return name is not None and name in bones
@@ -165,9 +175,11 @@ def build_node_empties(collection, heads: list[tpGxMeshHead], amt_obj) -> None:
     nodes, parents = {}, {}
     for head in heads:
         for node in head.nodes:
-            if node.name not in nodes:
-                nodes[node.name] = node
-                parents[node.name] = head.nodes[node.parent_index].name if node.parent_index >= 0 else None
+            name = spelling.get(node.name.upper(), node.name)
+            if name not in nodes:
+                nodes[name] = node
+                parent = head.nodes[node.parent_index].name if node.parent_index >= 0 else None
+                parents[name] = spelling.get(parent.upper(), parent) if parent else None
 
     world: dict[str, Matrix] = {}
 

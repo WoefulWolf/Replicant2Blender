@@ -8,7 +8,7 @@ from mathutils import Euler, Matrix, Quaternion, Vector
 from ..classes.cmf import CMF, MAGIC as CMF_MAGIC, Track
 from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack, PackHeader
-from .skeleton_export import node_name
+from .skeleton_export import joints_in_order, node_name
 from ..ui.progress import run_to_end
 from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, bone_curves, get_motion_export_collections, log, pick_armature, rest_local
 
@@ -182,40 +182,47 @@ def encode_action(action, amt_obj, name: str, original: CMF | None) -> tuple[CMF
     frames = list(range(start, start + frame_count))
 
     encoded = {bone_name: encode_bone(pose_bones[bone_name], props, frames, start) for bone_name, props in curves.items()}
-    animated = [bone_name for bone_name in pose_bones if any(encoded.get(bone_name, (None,)))]
+    skeleton = [bone.name for bone in joints_in_order(amt_obj)]
+    animated = [bone_name for bone_name in skeleton if any(encoded.get(bone_name, (None,)))]
 
-    # Joint list: the original's joints in order, then newly animated bones
+    # Joint list: the original's joints in order, then newly animated bones. The game reads root motion from track 0,
+    # so a new motion starts with the root joint.
     joints: list[tuple[str, tuple]] = []
+    kept = set()  # tracks copied from the original, which keep their mask bits
     if original:
-        upper = {bone_name.upper(): bone_name for bone_name in pose_bones}
+        # The game matches names case-sensitively
+        by_name = {node_name(bone_name): bone_name for bone_name in pose_bones}
         by_index = {b.bone.replicant_joint_index: b.name for b in amt_obj.pose.bones if b.bone.replicant_joint_index >= 0}
         for j in range(len(original.rotations)):
             if original.joint_names:
                 joint_name = original.joint_names[j]
-                bone_name = upper.get(joint_name.upper())
+                bone_name = by_name.get(joint_name)
             else:
-                bone_name = joint_name = by_index.get(j)
+                bone_name = by_index.get(j)
                 if bone_name is None:
                     raise MotionExportError(f"Action {action.name}: no bone has joint index {j}; restore it to export this version 1 motion")
+                joint_name = node_name(bone_name)
             if bone_name is None:
                 # A joint whose bone is gone keeps its original keys
+                kept.add(j)
                 joints.append((joint_name, (original.rotations[j], original.positions[j], original.scales[j])))
             else:
                 joints.append((joint_name, encoded.get(bone_name, (None, None, None))))
-        listed = {upper.get(joint_name.upper()) for joint_name, _ in joints}
+        listed = {by_name.get(joint_name) for joint_name, _ in joints}
         added = [bone_name for bone_name in animated if bone_name not in listed]
     else:
-        added = animated
-    first_added = len(joints)
-    joints += [(bone_name, encoded[bone_name]) for bone_name in added]
+        added = [bone_name for bone_name in skeleton[:1] if bone_name not in animated] + animated
+    joints += [(node_name(bone_name), encoded.get(bone_name, (None, None, None))) for bone_name in added]
 
     flags = (original.flags if original else 0) & ~2 | (2 if action.use_cyclic else 0)
-    if original:
-        joint_mask = bytearray(original.joint_mask)
-        for j in range(first_added, min(len(joints), 256)):
+    # The game skips tracks whose mask bit is clear, so every track this action keys gets its bit
+    joint_mask = bytearray(original.joint_mask) if original else bytearray(b'\xff' * 32)
+    for j, (_, tracks) in enumerate(joints[:8 * len(joint_mask)]):
+        if any(tracks) and j not in kept:
             joint_mask[j // 8] |= 1 << (j % 8)
-    else:
-        joint_mask = bytearray(b'\xff' * 32)
+    ignored = [joint_name for joint_name, tracks in joints[8 * len(joint_mask):] if any(tracks)]
+    if ignored:
+        warnings.append(f"the game plays only the first {8 * len(joint_mask)} tracks; {', '.join(ignored)} won't move")
 
     cmf = CMF(
         version=3,

@@ -15,6 +15,7 @@ from ..classes.mesh_head import MaterialGroup, tpGxMeshHead
 from ..classes.mesh_head import Material as MeshHeadMaterial
 from ..classes.pack import Pack, PackFile
 from ..classes.asset_package import tpXonAssetHeader
+from ..classes.cjf import MAX_JOINTS
 from ..ui.progress import run_to_end
 from ..util import fnv1, get_collection_objects, get_export_collections, log
 from ..operators.triangulate import triangulate_mesh
@@ -510,6 +511,9 @@ def export_steps(operator):
                 log.d(f"Generating CJF {cjf_file} from {armature.name}...")
                 cjf = build_cjf(armature, cjf_name)
                 log.d(f"  {cjf_name}: {len(cjf.joint_names)} joints, flag {cjf.flag}")
+                if len(cjf.joint_names) > MAX_JOINTS:
+                    operator.report({'ERROR'}, f"{armature.name} has {len(cjf.joint_names)} bones; the game takes at most {MAX_JOINTS}")
+                    return {'CANCELLED'}
                 pack_file = next((f for f in pack.files if f.name == cjf_file), None)
                 if pack_file is not None:
                     pack_file.cjf = cjf
