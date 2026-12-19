@@ -342,7 +342,7 @@ class EXPORT_OT_replicant_archive(ProgressOperator, Operator, ExportHelper):
 
             files_box = dir_box.box()
             for file in archive_directories[dir]:
-                files_box.label(text=file, icon='DOT')
+                files_box.label(text=file, icon='FILE')
 
     def invoke(self, context, event):
         # Validate before opening file dialog
