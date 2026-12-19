@@ -109,10 +109,15 @@ class ImportReplicantMotionPack(ProgressOperator, bpy.types.Operator, ImportHelp
     directory: bpy.props.StringProperty(subtype='DIR_PATH')
     name_filter: bpy.props.StringProperty(name="Name Filter", description="Only import motions whose name contains this text (a PACK can hold over a thousand motions)", default="")
     drop_constant_locations: bpy.props.BoolProperty(name="Drop Constant Locations", description="Leave out location keys that never change in a motion. Most motions only repeat each bone's rest offset there; without them the bones follow the armature, so edited bone lengths show in Blender and in-game after export", default=False)
+    hips_offset: bpy.props.BoolProperty(name="Match Hips Offset Export", description="Enable if this character is exported with Hips Offset, so the hips show at the height they will have in game", default=False)
 
     @classmethod
     def poll(cls, context):
         return context.active_object is not None and context.active_object.type == 'ARMATURE'
+
+    def invoke(self, context, event):
+        self.hips_offset = context.scene.replicant_hips_offset
+        return super().invoke(context, event)
 
     def execute(self, context):
         show_blender_system_console()
@@ -123,7 +128,7 @@ class ImportReplicantMotionPack(ProgressOperator, bpy.types.Operator, ImportHelp
 
     def import_steps(self, paths: list[str], armatures: list, active):
         for path in paths:
-            yield from motion_import.main_steps(path, armatures, active, self.name_filter, self.drop_constant_locations)
+            yield from motion_import.main_steps(path, armatures, active, self.name_filter, self.drop_constant_locations, self.hips_offset)
 
 class Replicant2BlenderPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__

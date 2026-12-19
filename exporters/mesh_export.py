@@ -23,7 +23,7 @@ from ..operators.rip_mesh_uv_islands import rip_mesh_uv_islands
 from ..operators.apply_modifiers import apply_modifiers
 from ..operators.limit_bones import limit_bones
 from ..operators.normalize_weights import normalize_weights
-from .skeleton_export import build_cjf, build_mesh_head_skeleton, cjf_target
+from .skeleton_export import HIPS_OFFSET, add_hips_offset, build_cjf, build_mesh_head_skeleton, cjf_target
 
 def get_all_layer_collections_recursive(layer_collection):
     """Recursively get all layer collections including nested ones."""
@@ -510,11 +510,13 @@ def export_steps(operator):
                     continue
                 log.d(f"Generating CJF {cjf_file} from {armature.name}...")
                 cjf = build_cjf(armature, cjf_name)
+                pack_file = next((f for f in pack.files if f.name == cjf_file), None)
+                if scene.replicant_hips_offset and add_hips_offset(cjf, pack_file.cjf if pack_file is not None else None):
+                    log.i(f"  {cjf_name}: hip height moved into {HIPS_OFFSET}")
                 log.d(f"  {cjf_name}: {len(cjf.joint_names)} joints, flag {cjf.flag}")
                 if len(cjf.joint_names) > MAX_JOINTS:
                     operator.report({'ERROR'}, f"{armature.name} has {len(cjf.joint_names)} bones; the game takes at most {MAX_JOINTS}")
                     return {'CANCELLED'}
-                pack_file = next((f for f in pack.files if f.name == cjf_file), None)
                 if pack_file is not None:
                     pack_file.cjf = cjf
                 else:

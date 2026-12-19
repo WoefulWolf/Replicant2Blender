@@ -6,7 +6,7 @@ from mathutils import Matrix, Quaternion, Vector
 from ..classes.cmf import CMF, MAGIC as CMF_MAGIC
 from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack
-from ..exporters.skeleton_export import node_name
+from ..exporters.skeleton_export import node_name, vanilla_hips_top
 from ..ui.progress import run_to_end
 from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, is_motion_collection, log, rest_local
 
@@ -76,7 +76,7 @@ def is_constant(track) -> bool:
 # basis = BONE_AXES^-1 @ rest^-1 @ local @ BONE_AXES, which splits into separate rotation, location and scale keys.
 # Additive motions (flag bit 0) hold an offset the game multiplies onto the base motion's local transform from the left:
 # local = offset @ base. Their positions are not plain offsets: a key equals position - offset_rotation @ position.
-def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
+def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_offset: bool = False):
     additive = bool(cmf.flags & 1)
     action = bpy.data.actions.new(cmf.name)
     action.use_fake_user = True
@@ -86,6 +86,8 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
     # Blender only creates F-curves for an action that is assigned.
     amt_obj.animation_data.action = action
 
+    # With a HipsOffset the game keys the hips from their vanilla offset, not from the Blender rest
+    hips_name, hips_rest = (hips_offset and not additive and vanilla_hips_top(amt_obj)) or (None, None)
     missing = skipped = 0
     for joint, pose_bone in enumerate(bones_for_joints(amt_obj, cmf)):
         if pose_bone is None:
@@ -96,6 +98,8 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False):
         rest_position, rest_rotation = rest_local(pose_bone.bone)
         rest_rotation_inverse = rest_rotation.inverted()
         to_basis = TO_BONE_AXES_ROTATION @ rest_rotation_inverse
+        if node_name(pose_bone.name) == hips_name:
+            rest_position = hips_rest
 
         rotations = cmf.rotations[joint] if played else None
         if rotations:
@@ -164,11 +168,11 @@ def motion_collection(pack_path: str):
     return collection
 
 
-def main(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False) -> list:
-    return run_to_end(main_steps(pack_path, armatures, active, name_filter, drop_constant_locations))
+def main(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False) -> list:
+    return run_to_end(main_steps(pack_path, armatures, active, name_filter, drop_constant_locations, hips_offset))
 
 
-def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False):
+def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False):
     file_name = os.path.basename(pack_path)
     yield 0.0, f"{file_name}: reading"
     log.i(f"Parsing Motion PACK file... {pack_path}")
@@ -209,7 +213,7 @@ def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", d
     actions = []
     for done, (cmf, amt_obj, tagged) in enumerate(chosen):
         yield done / len(chosen), f"{file_name}: motion {done + 1} of {len(chosen)}"
-        action = build_action(amt_obj, cmf, drop_constant_locations)
+        action = build_action(amt_obj, cmf, drop_constant_locations, hips_offset)
         action.use_cyclic = bool(cmf.flags & 2)
         if tagged:
             action.replicant_motion_pack = collection

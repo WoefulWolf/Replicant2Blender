@@ -8,7 +8,7 @@ from mathutils import Euler, Matrix, Quaternion, Vector
 from ..classes.cmf import CMF, MAGIC as CMF_MAGIC, Track
 from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack, PackHeader
-from .skeleton_export import joints_in_order, node_name
+from .skeleton_export import HIPS, joints_in_order, node_name, vanilla_hips_top
 from ..ui.progress import run_to_end
 from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, bone_curves, get_motion_export_collections, log, pick_armature, rest_local
 
@@ -109,9 +109,11 @@ def basis_rotation(pose_bone, prop: str, value: tuple) -> Quaternion:
     return Euler(value, pose_bone.rotation_mode).to_quaternion()
 
 
-# Inverse of motion_import.build_action.
-def encode_bone(pose_bone, curves: dict[str, list], frames: list[int], start: int) -> tuple[Track | None, Track | None, Track | None]:
-    rest_position, rest_rotation = rest_local(pose_bone.bone)
+# Inverse of motion_import.build_action. Location keys are relative to rest_position, the bone's rest by default.
+def encode_bone(pose_bone, curves: dict[str, list], frames: list[int], start: int,
+                rest_position: Vector | None = None) -> tuple[Track | None, Track | None, Track | None]:
+    bone_rest_position, rest_rotation = rest_local(pose_bone.bone)
+    rest_position = bone_rest_position if rest_position is None else rest_position
     rotation_prop = ROTATION_PROPERTIES.get(pose_bone.rotation_mode, 'rotation_euler')
     tracks = []
     for prop in (rotation_prop, 'location', 'scale'):
@@ -181,7 +183,13 @@ def encode_action(action, amt_obj, name: str, original: CMF | None) -> tuple[CMF
     frame_count = 1 if all(frame == start for frame in frames_used) else end - start + 1
     frames = list(range(start, start + frame_count))
 
-    encoded = {bone_name: encode_bone(pose_bones[bone_name], props, frames, start) for bone_name, props in curves.items()}
+    # With a HipsOffset the game keys the hips from their vanilla offset, not from the Blender rest
+    hips_offset = bpy.context.scene.replicant_hips_offset
+    hips_name, hips_rest = (hips_offset and vanilla_hips_top(amt_obj)) or (None, None)
+    if hips_offset and hips_name is None and HIPS in amt_obj.data.bones:
+        warnings.append("no vanilla hip height found in the original mesh PACK, so hip keys follow the Blender rest")
+    encoded = {bone_name: encode_bone(pose_bones[bone_name], props, frames, start, hips_rest if node_name(bone_name) == hips_name else None)
+               for bone_name, props in curves.items()}
     skeleton = [bone.name for bone in joints_in_order(amt_obj)]
     animated = [bone_name for bone_name in skeleton if any(encoded.get(bone_name, (None,)))]
 

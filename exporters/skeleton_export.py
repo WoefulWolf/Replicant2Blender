@@ -1,13 +1,19 @@
+import os
 import re
 
+import bpy
 from mathutils import Matrix, Vector
 
 from ..classes.cjf import CJF
+from ..classes.pack import Pack
 from ..classes.mesh_head import Bone, Node, tpGxMeshHead
-from ..util import Y_UP_TO_Z_UP, cjf_file_name, joint_world, matrix_to_cjf
+from ..util import Y_UP_TO_Z_UP, cjf_file_name, joint_world, matrix_from_cjf, matrix_to_cjf
 
 # Blender appends ".001" etc. when a name is already taken (e.g. a second pack's RootNode).
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
+
+HIPS = "HipsBone"
+HIPS_OFFSET = "HipsOffset"
 
 
 def node_name(blender_name: str) -> str:
@@ -97,6 +103,86 @@ def build_cjf(amt_obj, name: str) -> CJF:
         inverse_matrices=[tuple(matrix_to_cjf(w.inverted())) for w in worlds],
         local_transforms=local_transforms,
     )
+
+
+# The joint carrying the hip height: HipsBone or its ancestor right under N_ALL (Root on N_ALL > Root > Hip > HipsBone).
+def hips_top(names: list[str], parents: list[int]) -> int | None:
+    if HIPS not in names:
+        return None
+    j = names.index(HIPS)
+    while parents[j] >= 0 and parents[parents[j]] >= 0 and names[parents[j]] != HIPS_OFFSET:
+        j = parents[j]
+    return j if parents[j] >= 0 else None
+
+
+# Motions key the hip height as an absolute position, so longer legs end up in the ground. The hips_top joint gets its
+# offset from original (the CJF being replaced) back and the difference goes into a HipsOffset joint above it, which
+# no motion animates. Returns whether the CJF has a HipsOffset afterwards.
+def add_hips_offset(cjf: CJF, original: CJF | None) -> bool:
+    hips = hips_top(cjf.joint_names, cjf.parents)
+    if original is None or hips is None or cjf.joint_names[hips] not in original.joint_names:
+        return False
+    offset_joint = cjf.parents[hips] if cjf.joint_names[cjf.parents[hips]] == HIPS_OFFSET else None
+    parent = cjf.parents[offset_joint if offset_joint is not None else hips]
+    vanilla = Vector(original.local_transforms[original.joint_names.index(cjf.joint_names[hips])][4:7])
+    parent_world = matrix_from_cjf(cjf.matrices[parent])
+    hips_world = matrix_from_cjf(cjf.matrices[hips])
+    offset = (parent_world.inverted() @ hips_world).to_translation() - vanilla
+    if offset_joint is None:
+        if offset.length < 1e-4:
+            return False
+        offset_joint = len(cjf.joint_names)
+        cjf.joint_names.append(HIPS_OFFSET)
+        cjf.parents.append(parent)
+        cjf.lengths.append(0.0)
+        cjf.matrices.append(())
+        cjf.inverse_matrices.append(())
+        cjf.local_transforms.append(())
+        # Swap HipsOffset in for the hip joint among its parent's children
+        if cjf.first_children[parent] == hips:
+            cjf.first_children[parent] = offset_joint
+        else:
+            sibling = cjf.first_children[parent]
+            while cjf.next_siblings[sibling] != hips:
+                sibling = cjf.next_siblings[sibling]
+            cjf.next_siblings[sibling] = offset_joint
+        cjf.next_siblings.append(cjf.next_siblings[hips])
+        cjf.next_siblings[hips] = -1
+        cjf.first_children.append(hips)
+        cjf.parents[hips] = offset_joint
+
+    offset_world = parent_world @ Matrix.Translation(offset)
+    cjf.lengths[offset_joint] = offset.length
+    cjf.matrices[offset_joint] = tuple(matrix_to_cjf(offset_world))
+    cjf.inverse_matrices[offset_joint] = tuple(matrix_to_cjf(offset_world.inverted()))
+    cjf.local_transforms[offset_joint] = (0.0, 0.0, 0.0, 1.0, *offset, 0.0, 1.0, 1.0, 1.0, 0.0)
+    loc, rot, scale = (offset_world.inverted() @ hips_world).decompose()
+    cjf.local_transforms[hips] = (rot.x, rot.y, rot.z, rot.w, loc.x, loc.y, loc.z, 0.0, scale.x, scale.y, scale.z, 0.0)
+    return True
+
+
+_vanilla_hips_cache: dict[tuple, tuple[str, Vector] | None] = {}
+
+
+# Name and local position of the hips_top joint in the original mesh PACK's CJF, which motions key against once the
+# skeleton has a HipsOffset.
+def vanilla_hips_top(amt_obj) -> tuple[str, Vector] | None:
+    if HIPS not in amt_obj.data.bones:
+        return None
+    target = cjf_target(amt_obj)
+    if target is None:
+        return None
+    collection, cjf_file, _ = target
+    root = next((c for c in bpy.data.collections if c.children.get(collection.name) == collection), None)
+    path = bpy.path.abspath(root.replicant_original_pack) if root else ""
+    if not os.path.isfile(path):
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), os.path.getmtime(path), cjf_file)
+    if key not in _vanilla_hips_cache:
+        cjf = next((f.cjf for f in Pack.from_file(path).files if f.name == cjf_file and f.cjf), None)
+        hips = hips_top(cjf.joint_names, cjf.parents) if cjf else None
+        _vanilla_hips_cache[key] = (cjf.joint_names[hips], Vector(cjf.local_transforms[hips][4:7])) if hips is not None else None
+    return _vanilla_hips_cache[key]
 
 
 def build_nodes(empties: list, amt_obj) -> list[Node]:

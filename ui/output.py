@@ -255,6 +255,7 @@ class OUTPUT_PT_replicant(bpy.types.Panel):
 
         layout.separator(type='LINE')
 
+        settings(layout, context)
         mesh_export(layout, context)
         motion_export(layout, context)
         material_export(layout, context)
@@ -300,6 +301,14 @@ def motion_export(layout: UILayout, context: Context):
     row.scale_y = 2.0
     op = row.operator("export.replicant_pack", text="Export Motion PACK(s)", icon='EXPORT')
     op.type = 'MOTION'
+
+def settings(layout: UILayout, context: Context):
+    header = layout.row(align=True)
+    header.alignment = 'LEFT'
+    section_header(header, context.scene, "replicant_show_settings", "Settings:", 'PREFERENCES')
+    if context.scene.replicant_show_settings:
+        layout.box().prop(context.scene, "replicant_hips_offset")
+    layout.separator(type='LINE')
 
 def mesh_export(layout: UILayout, context: Context):
     box = layout.box()
@@ -584,6 +593,16 @@ def register():
         name="Show Export Sources",
         default=True
     )
+    bpy.types.Scene.replicant_show_settings = bpy.props.BoolProperty(
+        name="Show Settings",
+        default=False
+    )
+    bpy.types.Scene.replicant_hips_offset = bpy.props.BoolProperty(
+        name="Export with Hips Offset",
+        description="Enable if you changed proportions that move the hips up or down, such as longer legs, so the character doesn't sink into or float above the ground in game. "
+                    "No effect on a character whose hips are at the vanilla height",
+        default=False
+    )
     bpy.types.Scene.replicant_show_mesh_export = bpy.props.BoolProperty(
         name="Show Mesh PACK Export",
         default=False
@@ -651,6 +670,8 @@ def unregister():
     del bpy.types.Scene.replicant_preprocessing_steps
     del bpy.types.Scene.replicant_show_archive_export
     del bpy.types.Scene.replicant_show_archive_files
+    del bpy.types.Scene.replicant_show_settings
+    del bpy.types.Scene.replicant_hips_offset
     del bpy.types.Scene.replicant_show_mesh_export
     del bpy.types.Scene.replicant_show_motion_export
     del bpy.types.Scene.replicant_show_material_export
