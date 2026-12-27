@@ -10,6 +10,7 @@ from ..classes.common import Import
 from ..classes.mesh_head import tpGxMeshHead
 from ..classes.pack import Pack, PackHeader
 from ..exporters.mesh_export import get_all_layer_collections_recursive
+from ..exporters.skeleton_export import node_keys
 from ..util import BONE_AXES, Y_UP_TO_Z_UP, joint_world, log, matrix_from_cjf
 
 
@@ -166,57 +167,54 @@ def node_local_matrix(node) -> Matrix:
 
 def build_node_empties(collection, heads: list[tpGxMeshHead], amt_obj) -> None:
     bones = amt_obj.data.bones if amt_obj else {}
-    # A joint's node may be spelled differently from its bone
-    spelling = bone_spelling(amt_obj) if amt_obj else {}
 
-    def is_bone(name):
-        return name is not None and name in bones
+    def is_bone(key):
+        return isinstance(key, str)
 
     nodes, parents = {}, {}
     for head in heads:
-        for node in head.nodes:
-            name = spelling.get(node.name.upper(), node.name)
-            if name not in nodes:
-                nodes[name] = node
-                parent = head.nodes[node.parent_index].name if node.parent_index >= 0 else None
-                parents[name] = spelling.get(parent.upper(), parent) if parent else None
+        keys = node_keys(head.nodes, amt_obj)
+        for key, node in zip(keys, head.nodes):
+            if key not in nodes:
+                nodes[key] = node
+                parents[key] = keys[node.parent_index] if node.parent_index >= 0 else None
 
-    world: dict[str, Matrix] = {}
+    world: dict[str | tuple, Matrix] = {}
 
-    def game_world(name) -> Matrix:
-        if name not in world:
-            if is_bone(name):
-                world[name] = joint_world(bones[name])
+    def game_world(key) -> Matrix:
+        if key not in world:
+            if is_bone(key):
+                world[key] = joint_world(bones[key])
             else:
-                parent = parents[name]
-                local = node_local_matrix(nodes[name])
-                world[name] = game_world(parent) @ local if parent else local
-        return world[name]
+                parent = parents[key]
+                local = node_local_matrix(nodes[key])
+                world[key] = game_world(parent) @ local if parent else local
+        return world[key]
 
     empties = {}
     nodes_collection = None
-    for name in nodes:
+    for key, node in nodes.items():
         # Bones already stand for their own nodes.
-        if is_bone(name):
+        if is_bone(key):
             continue
         if nodes_collection is None:
             nodes_collection = bpy.data.collections.new("Nodes")
             collection.children.link(nodes_collection)
-        empty = bpy.data.objects.new(name, None)
+        empty = bpy.data.objects.new(node.name, None)
         empty.empty_display_type = 'PLAIN_AXES'
         empty.empty_display_size = 0.05
         nodes_collection.objects.link(empty)
-        empties[name] = empty
+        empties[key] = empty
 
-    for name, empty in empties.items():
-        parent = parents[name]
+    for key, empty in empties.items():
+        parent = parents[key]
         if parent in empties:
             empty.parent = empties[parent]
         elif is_bone(parent):
             empty.parent = amt_obj
             empty.parent_type = 'BONE'
             empty.parent_bone = parent
-        empty.matrix_world = Y_UP_TO_Z_UP @ game_world(name)
+        empty.matrix_world = Y_UP_TO_Z_UP @ game_world(key)
 
     # Root joints hang under a node (e.g. KAINE020); parenting the armature to it keeps that link for export.
     if amt_obj:

@@ -9,6 +9,7 @@ from ..classes.cmf import CMF, MAGIC as CMF_MAGIC, Track
 from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack, PackHeader
 from .skeleton_export import HIPS, joints_in_order, node_name, vanilla_hips_top
+from ..importers.motion_import import hips_lift_track, shift_hips
 from ..ui.progress import run_to_end
 from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, bone_curves, get_motion_export_collections, log, pick_armature, rest_local
 
@@ -190,6 +191,13 @@ def encode_action(action, amt_obj, name: str, original: CMF | None) -> tuple[CMF
         warnings.append("no vanilla hip height found in the original mesh PACK, so hip keys follow the Blender rest")
     encoded = {bone_name: encode_bone(pose_bones[bone_name], props, frames, start, hips_rest if node_name(bone_name) == hips_name else None)
                for bone_name, props in curves.items()}
+    # The original's lift tracks are kept, so the hip keys make up for what those take away
+    lift_track = hips_lift_track(original)
+    if lift_track and hips_name:
+        hips_bone = next(pose_bone for pose_bone in amt_obj.pose.bones if node_name(pose_bone.name) == hips_name)
+        rotations, positions, scales = encoded.get(hips_bone.name, (None, None, None))
+        positions = shift_hips(positions, hips_rest, rest_local(hips_bone.bone)[0] - hips_rest, lift_track)
+        encoded[hips_bone.name] = (rotations, positions, scales)
     skeleton = [bone.name for bone in joints_in_order(amt_obj)]
     animated = [bone_name for bone_name in skeleton if any(encoded.get(bone_name, (None,)))]
 

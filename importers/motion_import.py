@@ -3,10 +3,10 @@ import os
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from ..classes.cmf import CMF, MAGIC as CMF_MAGIC
+from ..classes.cmf import CMF, MAGIC as CMF_MAGIC, Track
 from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack
-from ..exporters.skeleton_export import node_name, vanilla_hips_top
+from ..exporters.skeleton_export import HIPS_LIFT, node_name, vanilla_hips_top
 from ..ui.progress import run_to_end
 from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, is_motion_collection, log, rest_local
 
@@ -67,6 +67,34 @@ def rotation_at(track, frame: int) -> Quaternion:
     return game_quaternion(track.values[i - 1]).slerp(game_quaternion(track.values[i]), (frame - a) / (b - a))
 
 
+def position_at(track, frame: int) -> Vector:
+    i = bisect.bisect_left(track.frames, frame)
+    if i == len(track.frames):
+        return Vector(track.values[-1])
+    if i == 0 or track.frames[i] == frame:
+        return Vector(track.values[i])
+    a, b = track.frames[i - 1], track.frames[i]
+    return Vector(track.values[i - 1]).lerp(Vector(track.values[i]), (frame - a) / (b - a))
+
+
+# The track that lowers the Hips Offset, see add_hips_offset
+def hips_lift_track(cmf: CMF | None) -> Track | None:
+    if cmf is None or HIPS_LIFT[0] not in cmf.joint_names:
+        return None
+    joint = cmf.joint_names.index(HIPS_LIFT[0])
+    return cmf.rotations[joint] if cmf.plays(joint) else None
+
+
+# Moves the hips by the part of offset that lift_track takes away
+def shift_hips(positions: Track | None, rest: Vector, offset: Vector, lift_track: Track) -> Track:
+    frames = sorted({*lift_track.frames, *(positions.frames if positions else ())})
+    values = []
+    for frame in frames:
+        left = (rotation_at(lift_track, frame) @ Vector((0, 1, 0))).y
+        values.append(tuple((position_at(positions, frame) if positions else rest) + offset * (1 - left)))
+    return Track(frames=frames, values=values)
+
+
 def is_constant(track) -> bool:
     first = track.values[0]
     return all(abs(a - b) <= 1e-4 for value in track.values for a, b in zip(value, first))
@@ -88,10 +116,11 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_
 
     # With a HipsOffset the game keys the hips from their vanilla offset, not from the Blender rest
     hips_name, hips_rest = (hips_offset and not additive and vanilla_hips_top(amt_obj)) or (None, None)
+    lift_track = hips_lift_track(cmf)
     missing = skipped = 0
     for joint, pose_bone in enumerate(bones_for_joints(amt_obj, cmf)):
         if pose_bone is None:
-            missing += 1
+            missing += not cmf.joint_names or cmf.joint_names[joint] not in HIPS_LIFT
             continue
         played = cmf.plays(joint)
         skipped += not played and any((cmf.rotations[joint], cmf.positions[joint], cmf.scales[joint]))
@@ -121,6 +150,8 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_
         # Additive positions depend on their rotations, so they are kept.
         if drop_constant_locations and positions and not additive and pose_bone.parent and is_constant(positions):
             positions = None
+        if lift_track and node_name(pose_bone.name) == hips_name:
+            positions = shift_hips(positions, hips_rest, hips_rest - rest_local(pose_bone.bone)[0], lift_track)
         if positions:
             if additive:
                 local = [rotation_at(rotations, f) @ rest_position + Vector(p) for f, p in zip(positions.frames, positions.values)]
@@ -148,7 +179,7 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_
 def full_match(amt_obj, cmf: CMF) -> bool:
     if cmf.joint_names:
         bones = {node_name(b.name) for b in amt_obj.pose.bones}
-        return all(name in bones for name in cmf.joint_names)
+        return all(name in bones or name in HIPS_LIFT for name in cmf.joint_names)
     # Motions can leave out a skeleton's last joints.
     return 0 < len(cmf.rotations) <= joint_count(amt_obj)
 

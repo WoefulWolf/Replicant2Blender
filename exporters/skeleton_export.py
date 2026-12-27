@@ -1,5 +1,6 @@
 import os
 import re
+from collections import Counter
 
 import bpy
 from mathutils import Matrix, Vector
@@ -7,13 +8,14 @@ from mathutils import Matrix, Vector
 from ..classes.cjf import CJF
 from ..classes.pack import Pack
 from ..classes.mesh_head import Bone, Node, tpGxMeshHead
-from ..util import Y_UP_TO_Z_UP, cjf_file_name, joint_world, matrix_from_cjf, matrix_to_cjf
+from ..util import Y_UP_TO_Z_UP, cjf_file_name, joint_world, log, matrix_from_cjf, matrix_to_cjf
 
 # Blender appends ".001" etc. when a name is already taken (e.g. a second pack's RootNode).
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
 
 HIPS = "HipsBone"
 HIPS_OFFSET = "HipsOffset"
+HIPS_LIFT = ("HipsLiftA", "HipsLiftB", "HipsLiftC")
 
 
 def node_name(blender_name: str) -> str:
@@ -116,47 +118,59 @@ def hips_top(names: list[str], parents: list[int]) -> int | None:
 
 
 # Motions key the hip height as an absolute position, so longer legs end up in the ground. The hips_top joint gets its
-# offset from original (the CJF being replaced) back and the difference goes into a HipsOffset joint above it, which
-# no motion animates. Returns whether the CJF has a HipsOffset afterwards.
+# offset from original (the CJF being replaced) back and the difference goes into joints above it:
+# HipsLiftA > HipsLiftB (half the offset) > HipsLiftC (other half) > HipsOffset > hips_top.
+# A seated character needs less of it: a motion that turns A, B and C by t, -2t and t leaves cos(t) of the offset.
+# Returns whether the CJF has a HipsOffset afterwards.
 def add_hips_offset(cjf: CJF, original: CJF | None) -> bool:
     hips = hips_top(cjf.joint_names, cjf.parents)
     if original is None or hips is None or cjf.joint_names[hips] not in original.joint_names:
         return False
-    offset_joint = cjf.parents[hips] if cjf.joint_names[cjf.parents[hips]] == HIPS_OFFSET else None
-    parent = cjf.parents[offset_joint if offset_joint is not None else hips]
+    # A re-imported export already has these joints
+    top = hips
+    while cjf.joint_names[cjf.parents[top]] in (HIPS_OFFSET, *HIPS_LIFT):
+        top = cjf.parents[top]
+    parent = cjf.parents[top]
     vanilla = Vector(original.local_transforms[original.joint_names.index(cjf.joint_names[hips])][4:7])
     parent_world = matrix_from_cjf(cjf.matrices[parent])
     hips_world = matrix_from_cjf(cjf.matrices[hips])
     offset = (parent_world.inverted() @ hips_world).to_translation() - vanilla
-    if offset_joint is None:
-        if offset.length < 1e-4:
-            return False
-        offset_joint = len(cjf.joint_names)
-        cjf.joint_names.append(HIPS_OFFSET)
-        cjf.parents.append(parent)
-        cjf.lengths.append(0.0)
-        cjf.matrices.append(())
-        cjf.inverse_matrices.append(())
-        cjf.local_transforms.append(())
-        # Swap HipsOffset in for the hip joint among its parent's children
-        if cjf.first_children[parent] == hips:
-            cjf.first_children[parent] = offset_joint
-        else:
-            sibling = cjf.first_children[parent]
-            while cjf.next_siblings[sibling] != hips:
-                sibling = cjf.next_siblings[sibling]
-            cjf.next_siblings[sibling] = offset_joint
-        cjf.next_siblings.append(cjf.next_siblings[hips])
-        cjf.next_siblings[hips] = -1
-        cjf.first_children.append(hips)
-        cjf.parents[hips] = offset_joint
+    if top == hips and offset.length < 1e-4:
+        return False
 
-    offset_world = parent_world @ Matrix.Translation(offset)
-    cjf.lengths[offset_joint] = offset.length
-    cjf.matrices[offset_joint] = tuple(matrix_to_cjf(offset_world))
-    cjf.inverse_matrices[offset_joint] = tuple(matrix_to_cjf(offset_world.inverted()))
-    cjf.local_transforms[offset_joint] = (0.0, 0.0, 0.0, 1.0, *offset, 0.0, 1.0, 1.0, 1.0, 0.0)
-    loc, rot, scale = (offset_world.inverted() @ hips_world).decompose()
+    for name in (HIPS_OFFSET, *HIPS_LIFT):
+        if name not in cjf.joint_names:
+            cjf.joint_names.append(name)
+            cjf.parents.append(-1)
+            cjf.first_children.append(-1)
+            cjf.next_siblings.append(-1)
+            cjf.lengths.append(0.0)
+            cjf.matrices.append(())
+            cjf.inverse_matrices.append(())
+            cjf.local_transforms.append(())
+    chain = [cjf.joint_names.index(name) for name in (*HIPS_LIFT, HIPS_OFFSET)]
+
+    # Swap the chain in for the top joint among its parent's children
+    if top != chain[0]:
+        if cjf.first_children[parent] == top:
+            cjf.first_children[parent] = chain[0]
+        else:
+            cjf.next_siblings[cjf.next_siblings.index(top)] = chain[0]
+        cjf.next_siblings[chain[0]] = cjf.next_siblings[top]
+        cjf.parents[chain[0]] = parent
+    for joint, child in zip(chain, (*chain[1:], hips)):
+        cjf.first_children[joint] = child
+        cjf.next_siblings[child] = -1
+        cjf.parents[child] = joint
+
+    world = parent_world
+    for joint, local in zip(chain, (Vector(), offset / 2, offset / 2, Vector())):
+        world = world @ Matrix.Translation(local)
+        cjf.lengths[joint] = local.length
+        cjf.matrices[joint] = tuple(matrix_to_cjf(world))
+        cjf.inverse_matrices[joint] = tuple(matrix_to_cjf(world.inverted()))
+        cjf.local_transforms[joint] = (0.0, 0.0, 0.0, 1.0, *local, 0.0, 1.0, 1.0, 1.0, 0.0)
+    loc, rot, scale = (world.inverted() @ hips_world).decompose()
     cjf.local_transforms[hips] = (rot.x, rot.y, rot.z, rot.w, loc.x, loc.y, loc.z, 0.0, scale.x, scale.y, scale.z, 0.0)
     return True
 
@@ -183,6 +197,41 @@ def vanilla_hips_top(amt_obj) -> tuple[str, Vector] | None:
         hips = hips_top(cjf.joint_names, cjf.parents) if cjf else None
         _vanilla_hips_cache[key] = (cjf.joint_names[hips], Vector(cjf.local_transforms[hips][4:7])) if hips is not None else None
     return _vanilla_hips_cache[key]
+
+
+# Packs repeat node names and LODs order their nodes differently, so a node is identified by its parent's key, its name
+# and its place among same-named siblings. A joint's node is identified by the name of its bone alone.
+def node_keys(nodes: list[Node], amt_obj) -> list[str | tuple]:
+    bones = amt_obj.data.bones if amt_obj else {}
+    # A joint's node may be spelled differently from its bone
+    spelling = {b.name.upper(): b for b in bones}
+
+    # Other nodes can share a joint's name (KAINE020 has a "head" mesh group); the joint's own is under its parent joint.
+    # A root joint has no parent joint; its node is the one inside a same-named group (N_ALL in kaine001_centerlibrary).
+    joint_nodes = {}
+    for i, node in enumerate(nodes):
+        bone = bones.get(node.name) or spelling.get(node.name.upper())
+        if bone is None:
+            continue
+        parent = nodes[node.parent_index].name if node.parent_index >= 0 else ""
+        if bone.name not in joint_nodes or (bone.parent.name if bone.parent else bone.name).upper() == parent.upper():
+            joint_nodes[bone.name] = i
+
+    keys = {i: name for name, i in joint_nodes.items()}
+    siblings = Counter()
+    places = []
+    for node in nodes:
+        places.append(siblings[node.parent_index, node.name])
+        siblings[node.parent_index, node.name] += 1
+
+    # Some packs list a node before its parent
+    def key(i):
+        if i not in keys:
+            node = nodes[i]
+            keys[i] = (key(node.parent_index) if node.parent_index >= 0 else None, node.name, places[i])
+        return keys[i]
+
+    return [key(i) for i in range(len(nodes))]
 
 
 def build_nodes(empties: list, amt_obj) -> list[Node]:
@@ -234,7 +283,18 @@ def build_nodes(empties: list, amt_obj) -> list[Node]:
 
 
 def build_mesh_head_skeleton(head: tpGxMeshHead, amt_obj, used_bone_names: set[str], empties: list) -> dict[str, int]:
+    # Objects point to their node by index, which changes when the list is rebuilt
+    old_keys = node_keys(head.nodes, amt_obj)
+    object_nodes = [(old_keys[obj.node_index], head.nodes[obj.node_index].name) for obj in head.objects]
     head.nodes = build_nodes(empties, amt_obj)
+    node_indices = {key: i for i, key in enumerate(node_keys(head.nodes, amt_obj))}
+    for obj, (key, name) in zip(head.objects, object_nodes):
+        if key in node_indices:
+            obj.node_index = node_indices[key]
+        else:
+            log.w(f"  Node {name} was moved, renamed or deleted, its mesh may end up in the wrong place")
+            obj.node_index = next((i for i, node in enumerate(head.nodes) if node.name == name), 0)
+
     head.bones = []
     if amt_obj is None:
         return {}
@@ -243,7 +303,6 @@ def build_mesh_head_skeleton(head: tpGxMeshHead, amt_obj, used_bone_names: set[s
     # With a CJF the game pairs mesh bone i with CJF joint i (node index -1), so every joint is listed in CJF order;
     # without one it finds each bone through its same-named node, so only the used bones are needed.
     has_cjf = cjf_target(amt_obj) is not None
-    node_indices = {node.name: i for i, node in enumerate(head.nodes)}
     for bone in bones:
         if not has_cjf and bone.name not in used_bone_names:
             continue

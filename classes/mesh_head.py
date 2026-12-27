@@ -168,7 +168,7 @@ class VertexBuffer:
 class Object:
     indices_start_offset: int
     unknown_uint32_1: int
-    unknown_uint32_2: int
+    node_index: int
     vertex_count: int
     index_count: int
     index_buffer_size: int
@@ -197,7 +197,7 @@ class Object:
         return cls(
             indices_start_offset=values[0],
             unknown_uint32_1=values[1],
-            unknown_uint32_2=values[2],
+            node_index=values[2],
             vertex_count=values[3],
             index_count=values[4],
             index_buffer_size=values[5],
@@ -215,7 +215,7 @@ class Object:
             writer.write_struct('<IIIIIII',
                 obj.indices_start_offset,
                 obj.unknown_uint32_1,
-                obj.unknown_uint32_2,
+                obj.node_index,
                 obj.vertex_count,
                 obj.index_count,
                 obj.index_buffer_size,
