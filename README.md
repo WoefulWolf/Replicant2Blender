@@ -1,8 +1,6 @@
 ![Replicant2Blender](https://i.imgur.com/jbwzCYB.png)
 
-## CURRENTLY IN ALPHA:
-* Not all DXGI texture formats have been identified yet, so if you find any broken textures or textures failing to extract, please let me know! 
-* Please let me know of any other issues too (contact me here with an issue or on the [NieR:Modding Discord Server](https://discord.gg/7F76ZVv)).
+Please let me know of any other issues (contact me here with an issue or on the [NieR:Modding Discord Server](https://discord.gg/7F76ZVv)).
 
 ## What does support right now?
 * Character meshes.
