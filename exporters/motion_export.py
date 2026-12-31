@@ -284,7 +284,7 @@ def export_collection(operator, collection, directory: str):
     offsets = struct.unpack_from(f'<{count}I', kpk_bytes, 12)
     name_size = struct.unpack_from('<I', kpk_bytes, 12 + 8 * count)[0]
     entries = [entry.data for entry in KPK.from_bytes(kpk_bytes).files]
-    if magic != KPK_MAGICS[0] or unknown or name_size or 0 in offsets or any(entry[:3] != CMF_MAGIC for entry in entries):
+    if unknown or name_size or 0 in offsets or any(entry[:3] != CMF_MAGIC for entry in entries):
         raise MotionExportError("Unsupported motion container")
 
     names = motion_names(kpk_bytes)
@@ -332,7 +332,7 @@ def export_collection(operator, collection, directory: str):
         else:
             entries[i] = cmf.to_bytes()
             replaced += 1
-    kpk_files[0].raw_content_bytes = KPK.to_bytes(entries)
+    kpk_files[0].raw_content_bytes = KPK.to_bytes(entries, magic)
     yield 1.0, f"{file_name}: writing"
     log.i(f"{collection.name}: writing {output_path}")
 
