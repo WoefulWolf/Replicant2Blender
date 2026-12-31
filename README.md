@@ -34,6 +34,7 @@ Please let me know of any other issues (contact me here with an issue or on the 
 * Select the character's armature(s) and use `File > Import > NieR Replicant Motion Pack(s)`
 * Select a motion PACK (most are in `motion/`, prefixed with `mot_`). Use the name filter to import only a few motions.
 * Edited bone lengths? Tick `Drop Constant Locations` so the motions follow your armature instead of the original bone lengths.
+* Want a cutscene's objects to line up? Tick `Apply Scene Placement` when importing each one's motions.
 * Additive motions (`add` in the name) are shown on top of the rest pose. To see them as in-game, put them in an NLA strip set to `Combine` above the motion they belong to.
 
 ### Exporting Stuff

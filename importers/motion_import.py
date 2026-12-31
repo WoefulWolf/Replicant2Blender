@@ -8,7 +8,7 @@ from ..classes.kpk import KPK, MAGICS as KPK_MAGICS
 from ..classes.pack import Pack
 from ..exporters.skeleton_export import HIPS_LIFT, node_name, vanilla_hips_top
 from ..ui.progress import run_to_end
-from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, is_motion_collection, log, rest_local
+from ..util import BONE_AXES, BONE_AXES_ROTATION, TO_BONE_AXES_ROTATION, Y_UP_TO_Z_UP, is_motion_collection, log, rest_local
 
 
 LINEAR = bpy.types.Keyframe.bl_rna.properties['interpolation'].enum_items['LINEAR'].value
@@ -36,14 +36,15 @@ def bones_for_joints(amt_obj, cmf: CMF) -> list:
     return [bones.get(k) for k in range(len(cmf.rotations))]
 
 
-def add_curves(action, amt_obj, pose_bone, prop: str, frames: list[int], values: list) -> None:
-    data_path = f'pose.bones["{bpy.utils.escape_identifier(pose_bone.name)}"].{prop}'
+# owner is the pose bone the curves move, or amt_obj itself
+def add_curves(action, amt_obj, owner, prop: str, frames: list[int], values: list) -> None:
+    data_path = prop if owner == amt_obj else f'pose.bones["{bpy.utils.escape_identifier(owner.name)}"].{prop}'
     for i in range(len(values[0])):
         # Blender 5.0 replaced Action.fcurves with slot-aware F-curve creation.
         if hasattr(action, "fcurves"):
-            fcurve = action.fcurves.new(data_path, index=i, action_group=pose_bone.name)
+            fcurve = action.fcurves.new(data_path, index=i, action_group=owner.name)
         else:
-            fcurve = action.fcurve_ensure_for_datablock(amt_obj, data_path, index=i, group_name=pose_bone.name)
+            fcurve = action.fcurve_ensure_for_datablock(amt_obj, data_path, index=i, group_name=owner.name)
         fcurve.keyframe_points.add(len(frames))
         fcurve.keyframe_points.foreach_set("co", [c for frame, value in zip(frames, values) for c in (frame, value[i])])
         fcurve.keyframe_points.foreach_set("interpolation", [LINEAR] * len(frames))
@@ -100,11 +101,20 @@ def is_constant(track) -> bool:
     return all(abs(a - b) <= 1e-4 for value in track.values for a, b in zip(value, first))
 
 
+# A motion's header places the whole skeleton in the scene. Keying that on the object keeps it out of the exported bones.
+def add_placement(action, amt_obj, cmf: CMF) -> None:
+    placement = Matrix.LocRotScale(Vector(cmf.position), game_quaternion(cmf.rotation), Vector(cmf.scale))
+    parent = amt_obj.parent.matrix_world @ amt_obj.matrix_parent_inverse if amt_obj.parent else Matrix.Identity(4)
+    location, rotation, scale = (parent.inverted() @ Y_UP_TO_Z_UP @ placement).decompose()
+    for prop, value in (("location", location), ("rotation_quaternion", rotation), ("scale", scale)):
+        add_curves(action, amt_obj, amt_obj, prop, [0], [value])
+
+
 # CMF tracks hold game local transforms; a pose bone's basis is relative to its rest local transform, in bone axes:
 # basis = BONE_AXES^-1 @ rest^-1 @ local @ BONE_AXES, which splits into separate rotation, location and scale keys.
 # Additive motions (flag bit 0) hold an offset the game multiplies onto the base motion's local transform from the left:
 # local = offset @ base. Their positions are not plain offsets: a key equals position - offset_rotation @ position.
-def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_offset: bool = False):
+def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_offset: bool = False, scene_placement: bool = False):
     additive = bool(cmf.flags & 1)
     action = bpy.data.actions.new(cmf.name)
     action.use_fake_user = True
@@ -113,6 +123,10 @@ def build_action(amt_obj, cmf: CMF, drop_constant_locations: bool = False, hips_
     action.frame_end = max(cmf.frame_count - 1, 1)
     # Blender only creates F-curves for an action that is assigned.
     amt_obj.animation_data.action = action
+
+    # An additive motion plays on top of one that is already placed
+    if scene_placement and not additive:
+        add_placement(action, amt_obj, cmf)
 
     # With a HipsOffset the game keys the hips from their vanilla offset, not from the Blender rest
     hips_name, hips_rest = (hips_offset and not additive and vanilla_hips_top(amt_obj)) or (None, None)
@@ -199,11 +213,11 @@ def motion_collection(pack_path: str):
     return collection
 
 
-def main(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False) -> list:
-    return run_to_end(main_steps(pack_path, armatures, active, name_filter, drop_constant_locations, hips_offset))
+def main(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False, scene_placement: bool = False) -> list:
+    return run_to_end(main_steps(pack_path, armatures, active, name_filter, drop_constant_locations, hips_offset, scene_placement))
 
 
-def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False):
+def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", drop_constant_locations: bool = False, hips_offset: bool = False, scene_placement: bool = False):
     file_name = os.path.basename(pack_path)
     yield 0.0, f"{file_name}: reading"
     log.i(f"Parsing Motion PACK file... {pack_path}")
@@ -237,6 +251,8 @@ def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", d
     for amt_obj in receiving:
         for pose_bone in amt_obj.pose.bones:
             pose_bone.rotation_mode = 'QUATERNION'
+        if scene_placement:
+            amt_obj.rotation_mode = 'QUATERNION'
         if amt_obj.animation_data is None:
             amt_obj.animation_data_create()
 
@@ -244,7 +260,7 @@ def main_steps(pack_path: str, armatures: list, active, name_filter: str = "", d
     actions = []
     for done, (cmf, amt_obj, tagged) in enumerate(chosen):
         yield done / len(chosen), f"{file_name}: motion {done + 1} of {len(chosen)}"
-        action = build_action(amt_obj, cmf, drop_constant_locations, hips_offset)
+        action = build_action(amt_obj, cmf, drop_constant_locations, hips_offset, scene_placement)
         action.use_cyclic = bool(cmf.flags & 2)
         if tagged:
             action.replicant_motion_pack = collection

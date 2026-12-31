@@ -8,7 +8,7 @@ from mathutils import Matrix, Vector
 from ..classes.cjf import CJF
 from ..classes.pack import Pack
 from ..classes.mesh_head import Bone, Node, tpGxMeshHead
-from ..util import Y_UP_TO_Z_UP, cjf_file_name, joint_world, log, matrix_from_cjf, matrix_to_cjf
+from ..util import BONE_AXES, Y_UP_TO_Z_UP, cjf_file_name, joint_world, log, matrix_from_cjf, matrix_to_cjf
 
 # Blender appends ".001" etc. when a name is already taken (e.g. a second pack's RootNode).
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
@@ -250,6 +250,9 @@ def build_nodes(empties: list, amt_obj) -> list[Node]:
     def game_world(item) -> Matrix:
         return joint_world(item) if item in bones else Y_UP_TO_Z_UP.inverted() @ item.matrix_world
 
+    def scene_world(item) -> Matrix:
+        return amt_obj.matrix_world @ amt_obj.pose.bones[item.name].matrix @ BONE_AXES.inverted() if item in bones else item.matrix_world
+
     items = list(empties) + bones
     parents = [parent_of(i) for i in items]
 
@@ -269,8 +272,13 @@ def build_nodes(empties: list, amt_obj) -> list[Node]:
     nodes = []
     for k in ordered:
         item, parent = items[k], parents[k]
-        world = game_world(item)
-        local = game_world(parent).inverted() @ world if parent is not None else world
+        if parent is None:
+            local = game_world(item)
+        elif item in bones:
+            local = game_world(parent).inverted() @ game_world(item)
+        else:
+            # An empty under a bone moves with the pose and the armature, so it is compared with where that bone is
+            local = scene_world(parent).inverted() @ scene_world(item)
         loc, rot, scale = local.decompose()
         nodes.append(Node(
             name=item.name if item in bones else node_name(item.name),
