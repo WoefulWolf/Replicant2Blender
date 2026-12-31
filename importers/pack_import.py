@@ -15,6 +15,31 @@ imported_material_packs = []
 def clear_import_lists():
     imported_material_packs.clear()
     imported_texture_packs.clear()
+    failed_texture_packs.clear()
+
+# Climb up to find a matching directory, then down the import path. If something doesn't match on the way down, stop.
+def find_import(pack_path: str, import_path: str) -> str | None:
+    def existing(*parts: str) -> str | None:
+        path = os.path.join(*parts)
+        return next((p for p in (path, path + ".xap") if os.path.isfile(p)), None)
+
+    *folders, filename = import_path.split('/')
+    directory = os.path.dirname(os.path.abspath(pack_path))
+    beside = existing(directory, filename)
+    if beside or not folders:
+        return beside
+
+    lowered = [f.lower() for f in folders]
+    while True:
+        name = os.path.basename(directory).lower()
+        if name in lowered:
+            return existing(directory, *folders[lowered.index(name) + 1:], filename)
+        if os.path.isdir(os.path.join(directory, folders[0])):
+            return existing(directory, *folders, filename)
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
 
 def main(pack_path: str, do_extract_textures: bool, do_construct_materials: bool, addon_name: str,
          pack: Pack | None = None, skeleton_path: str | None = None, skip_lods: bool = False):
@@ -38,18 +63,15 @@ def main_steps(pack_path: str, do_extract_textures: bool, do_construct_materials
     # Import materials + textures
     failed_texture_files = []
     if do_extract_textures or do_construct_materials:
-        material_packs: list[Pack] = []
+        material_packs: list[tuple[str, Pack]] = []
         for import_entry in pack.imports:
             material_pack_filename = import_entry.path.split('/')[-1]
-            material_pack_path = pack_directory + "\\" + material_pack_filename
+            material_pack_path = find_import(pack_path, import_entry.path)
 
-            if not os.path.isfile(material_pack_path):
-                if os.path.isfile(material_pack_path + ".xap"):
-                    material_pack_path += ".xap"
-                else:
-                    log.w(f"Failed to find material PACK file: {material_pack_path}")
-                    continue
-            
+            if material_pack_path is None:
+                log.w(f"Failed to find material PACK file: {import_entry.path}")
+                continue
+
             if (material_pack_path not in imported_material_packs):
                 yield mesh_end, f"Reading {material_pack_filename}"
                 log.i(f"Parsing Material PACK file... {import_entry.path}")
@@ -68,25 +90,22 @@ def main_steps(pack_path: str, do_extract_textures: bool, do_construct_materials
                             has_material = True
                             break
                     if has_material:
-                        material_packs.append(material_pack)
+                        material_packs.append((material_pack_path, material_pack))
                         break
                 if not has_material:
                     log.w(f"{import_entry.path} did not contain any material instances, skipping...")
 
         texture_packs: list[Pack] = []
-        for material_pack in material_packs:
+        for material_pack_path, material_pack in material_packs:
             for import_entry in material_pack.imports:
                 texture_pack_filename = import_entry.path.split('/')[-1]
-                texture_pack_path = pack_directory + "\\" + texture_pack_filename
+                texture_pack_path = find_import(material_pack_path, import_entry.path)
 
-                if not os.path.isfile(texture_pack_path):
-                    if os.path.isfile(texture_pack_path + ".xap"):
-                        texture_pack_path += ".xap"
-                    else:
-                        if (texture_pack_path not in failed_texture_packs):
-                            failed_texture_packs.append(texture_pack_path)
-                            log.w(f"Failed to find texture PACK import file: {texture_pack_filename}")
-                        continue
+                if texture_pack_path is None:
+                    if (import_entry.path not in failed_texture_packs):
+                        failed_texture_packs.append(import_entry.path)
+                        log.w(f"Failed to find texture PACK import file: {import_entry.path}")
+                    continue
 
                 if (texture_pack_path not in imported_texture_packs):
                     yield mesh_end + 0.05, f"Reading {texture_pack_filename}"
@@ -106,7 +125,7 @@ def main_steps(pack_path: str, do_extract_textures: bool, do_construct_materials
             failed_texture_files: list[PackFile] = yield from scaled(extract_textures(pack_directory, texture_packs), 0.45, 0.85)
 
         if do_construct_materials:
-            yield from scaled(construct_materials(pack_directory, material_packs), 0.85, 1.0)
+            yield from scaled(construct_materials(pack_directory, [p for _, p in material_packs]), 0.85, 1.0)
             if len(texture_packs) > 0:
                 setup_texture_sampler_dxgi_data(texture_packs)
 
